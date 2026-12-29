@@ -64,7 +64,7 @@ doubletFinder <- function(seu, PCs, pN = 0.25, pK, nExp, reuse.pANN = NULL,
   }
   n_real <- length(real.cells)
   n_doublets <- round(n_real / (1 - pN) - n_real)
-  pcs <- merged_pcs(seu, with_doublets(data, n_doublets, threads), PCs, sct)
+  pcs <- merged_pcs(seu, merged_box(data, n_doublets, threads), PCs, sct)
   k <- round(nrow(pcs) * pK)
   pann <- unname(compute_pann(pcs, n_real, k, threads = threads))
 
@@ -118,7 +118,7 @@ paramSweep <- function(seu, PCs = 1:10, sct = FALSE, num.cores = 1,
   sweep <- list()
   for (n in seq_along(pN)) {
     n_doublets <- round(n_real / (1 - pN[n]) - n_real)
-    pcs <- merged_pcs(seu, with_doublets(data, n_doublets, threads), PCs, sct)
+    pcs <- merged_pcs(seu, merged_box(data, n_doublets, threads), PCs, sct)
     ks <- round(nrow(pcs) * pK)
     pann <- rs_pann_sweep(as_pcs(pcs), n_real, as.integer(ks), as_threads(threads))
     for (j in seq_along(pK)) {
@@ -255,21 +255,28 @@ with_doublets <- function(data, n_doublets, threads) {
   cbind(data, doublets)
 }
 
-# Preprocesses merged real + artificial counts with the parameters used on
-# `seu`, as DoubletFinder does, and returns cells x PCs. Takes the lean path
-# (merged_pcs_lean()) whenever it gives the same result as Seurat's, which
-# covers the standard LogNormalize / vst / ScaleData / RunPCA workflow;
-# options(doubletrs.lean = FALSE) forces the full Seurat path.
-merged_pcs <- function(seu, data_wdoublets, PCs, sct) {
-  # Hand the merged matrix over in a box, so the lean path can free it
-  # midway; this frame would otherwise keep it alive to the end.
+# The merged counts of with_doublets() in a box, as `box$counts`.
+#
+# merged_pcs() takes this box rather than the matrix, so it can free the
+# matrix midway by removing it from the box: R keeps a function argument's
+# value alive until the call returns.
+merged_box <- function(data, n_doublets, threads) {
   box <- new.env(parent = emptyenv())
-  box$counts <- data_wdoublets
-  rm(data_wdoublets)
+  box$counts <- with_doublets(data, n_doublets, threads)
+  box
+}
+
+# Preprocesses the merged real + artificial counts in `box` (from
+# merged_box()) with the parameters used on `seu`, as DoubletFinder does, and
+# returns cells x PCs. Takes the lean path (merged_pcs_lean()) whenever it
+# gives the same result as Seurat's, which covers the standard LogNormalize /
+# vst / ScaleData / RunPCA workflow; options(doubletrs.lean = FALSE) forces
+# the full Seurat path.
+merged_pcs <- function(seu, box, PCs, sct) {
   if (!sct && isTRUE(getOption("doubletrs.lean", TRUE)) && lean_supported(seu, box$counts)) {
     return(merged_pcs_lean(seu, box, PCs))
   }
-  merged_pcs_seurat(seu, box$counts, PCs, sct)
+  merged_pcs_seurat(seu, box, PCs, sct)
 }
 
 # Seurat commands the merged preprocessing replays, with their recorded
@@ -336,12 +343,9 @@ merged_pcs_lean <- function(seu, box, PCs) {
   }
   rows <- rows[!is.na(rows)]
 
-  # Each cell's total over all genes, summed exactly as Seurat's
-  # .SparseNormalize() sums it.
-  p <- counts@p
-  totals <- vapply(seq_len(ncol(counts)), function(j) sum(counts@x[(p[j] + 1L):p[j + 1L]]), 0)
+  totals <- cell_totals(counts)
   norm <- counts[rows, , drop = FALSE]
-  rm(counts, p)
+  rm(counts)
   invisible(gc(verbose = FALSE))
 
   scale_factor <- cmd$normalize@params$scale.factor
@@ -357,6 +361,7 @@ merged_pcs_lean <- function(seu, box, PCs) {
     min.cells.to.block = cmd$scale$min.cells.to.block, verbose = FALSE
   )
   rm(norm)
+  invisible(gc(verbose = FALSE))
 
   # As Seurat's PrepDR5(): drop features without variance.
   has_var <- vapply(seq_len(nrow(scaled)), function(i) stats::var(scaled[i, ]) > 0, logical(1))
@@ -379,6 +384,23 @@ merged_pcs_lean <- function(seu, box, PCs) {
   }
   dimnames(embeddings) <- list(cells, paste0("PC_", seq_len(npcs)))
   embeddings[, PCs, drop = FALSE]
+}
+
+# Each cell's total over all genes, summed with sum() exactly as Seurat's
+# .SparseNormalize() sums it. In blocks of cells, collecting the garbage of
+# each: R would otherwise let the cells' temporary vectors pile up to
+# gigabytes, which the C allocator then keeps.
+cell_totals <- function(counts, block = 1000L) {
+  p <- counts@p
+  x <- counts@x
+  n <- ncol(counts)
+  totals <- numeric(n)
+  for (start in seq.int(1L, n, by = block)) {
+    js <- start:min(n, start + block - 1L)
+    totals[js] <- vapply(js, function(j) sum(x[(p[j] + 1L):p[j + 1L]]), 0)
+    invisible(gc(verbose = FALSE, full = FALSE))
+  }
+  totals
 }
 
 # vst_rows() reproduces FindVariableFeatures() on a new Seurat object, whose
@@ -404,7 +426,7 @@ seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inher
 # them on blocks of genes gives exactly the same numbers. They are Seurat's
 # own compiled functions, not a copy, so the floating point matches on every
 # platform.
-vst_rows <- function(counts, command, block = 2000L) {
+vst_rows <- function(counts, command, block = 1000L) {
   defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
   span <- eval(defaults$span)
   clip <- eval(defaults$clip)
@@ -450,10 +472,10 @@ find_variable_features <- function(m, command) {
 
 # DoubletFinder's merged preprocessing, run through Seurat as DoubletFinder
 # runs it.
-merged_pcs_seurat <- function(seu, data_wdoublets, PCs, sct) {
+merged_pcs_seurat <- function(seu, box, PCs, sct) {
   cmd <- seu@commands
-  m <- SeuratObject::CreateSeuratObject(counts = data_wdoublets)
-  rm(data_wdoublets)
+  m <- SeuratObject::CreateSeuratObject(counts = box$counts)
+  rm("counts", envir = box)
   if (sct) {
     m <- Seurat::SCTransform(m, verbose = FALSE)
     m <- Seurat::RunPCA(m, npcs = length(PCs), verbose = FALSE)

@@ -3,6 +3,13 @@ skip_if_not_installed("SeuratObject")
 
 seu <- SeuratObject::pbmc_small
 
+# merged_pcs() takes the merged counts in a box.
+boxed <- function(counts) {
+  box <- new.env(parent = emptyenv())
+  box$counts <- counts
+  box
+}
+
 # Everything doubletFinder() does, written in plain R the way DoubletFinder
 # does it (arithmetic doublets, dense distance matrix, sorting), using the
 # same random draws.
@@ -15,7 +22,7 @@ reference_pann <- function(seu, PCs, pN, pK, seed) {
   cells2 <- sample(colnames(data), n_doublets, replace = TRUE)
   doublets <- (data[, cells1] + data[, cells2]) / 2
   colnames(doublets) <- paste0("X", seq_len(n_doublets))
-  pcs <- doubletrs:::merged_pcs(seu, cbind(data, doublets), PCs, sct = FALSE)
+  pcs <- doubletrs:::merged_pcs(seu, boxed(cbind(data, doublets)), PCs, sct = FALSE)
   k <- round(nrow(pcs) * pK)
   d <- as.matrix(stats::dist(pcs))
   vapply(seq_len(n_real), function(i) {
@@ -45,7 +52,7 @@ pcs_both_ways <- function(seu, PCs) {
     old <- options(doubletrs.lean = lean)
     on.exit(options(old))
     set.seed(1)
-    pcs <- doubletrs:::merged_pcs(seu, merged, PCs, sct = FALSE)
+    pcs <- doubletrs:::merged_pcs(seu, boxed(merged), PCs, sct = FALSE)
     list(pcs = pcs, next_draw = stats::runif(1))
   }
   list(lean = run(TRUE), full = run(FALSE), supported = doubletrs:::lean_supported(seu, merged))
@@ -69,6 +76,13 @@ test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
     expect_identical(out$lean$pcs, out$full$pcs)
     expect_identical(out$lean$next_draw, out$full$next_draw)
   }
+})
+
+test_that("cell_totals() sums each cell as Seurat's LogNormalize does", {
+  counts <- doubletrs:::seurat_counts(seu)
+  counts@x <- counts@x * 1.1 # non-integer counts, where summation order shows
+  expected <- vapply(seq_len(ncol(counts)), function(j) sum(counts[, j]), 0)
+  expect_identical(doubletrs:::cell_totals(counts, block = 7L), expected)
 })
 
 test_that("vst_rows() picks Seurat's variable features, in rank order", {
