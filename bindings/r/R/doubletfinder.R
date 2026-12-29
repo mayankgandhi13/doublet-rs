@@ -303,7 +303,17 @@ lean_supported <- function(seu, counts) {
     !isTRUE(arg(cmd$pca, "rev.pca")) &&
     inherits(counts, "dgCMatrix") &&
     all(diff(counts@p) > 0) && # Seurat's sparse LogNormalize mishandles empty cells
+    lean_seurat_version() &&
     requireNamespace("irlba", quietly = TRUE)
+}
+
+# The lean path reproduces the Seurat 5 code (5.0 to 5.5) step by step. Seurat
+# 5.6 rewrote these steps (threaded C++ normalisation, scaling and VST, and a
+# Gram-matrix PCA in place of irlba()), using much less memory itself, so
+# other versions go through Seurat.
+lean_seurat_version <- function() {
+  version <- utils::packageVersion("Seurat")
+  version >= "5.0.0" && version < "5.6.0"
 }
 
 # The same PCs as merged_pcs_seurat(), with a fraction of the memory.

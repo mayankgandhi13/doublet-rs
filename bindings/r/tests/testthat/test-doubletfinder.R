@@ -68,6 +68,7 @@ seurat5 <- function(selection.method = "vst") {
 
 test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   skip_if_not_installed("irlba")
+  skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is for Seurat 5.0 to 5.5")
   # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged
   # variable features used).
   for (s in list(seu, seurat5())) {
@@ -86,6 +87,8 @@ test_that("cell_totals() sums each cell as Seurat's LogNormalize does", {
 })
 
 test_that("vst_rows() picks Seurat's variable features, in rank order", {
+  skip_if_not(doubletrs:::lean_seurat_version() && doubletrs:::lean_vst_supported(),
+              "the lean path is for Seurat 5.0 to 5.5")
   counts <- doubletrs:::seurat_counts(seu)
   for (args in list(list(), list(loess.span = 0.5, nfeatures = 30, clip.max = 4))) {
     s <- SeuratObject::CreateSeuratObject(counts)
@@ -95,6 +98,13 @@ test_that("vst_rows() picks Seurat's variable features, in rank order", {
     got <- doubletrs:::vst_rows(counts, s@commands$FindVariableFeatures.RNA, block = 37L)
     expect_identical(got, expected)
   }
+})
+
+test_that("other Seurat versions go through Seurat", {
+  skip_if(doubletrs:::lean_seurat_version(), "this Seurat version takes the lean path")
+  out <- pcs_both_ways(seurat5(), 1:5)
+  expect_false(out$supported)
+  expect_identical(out$lean$pcs, out$full$pcs)
 })
 
 test_that("workflows the lean path does not cover go through Seurat", {
