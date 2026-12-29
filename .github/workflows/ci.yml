@@ -50,6 +50,7 @@ jobs:
     needs: build
     runs-on: ${{ matrix.os }}
     name: check (${{ matrix.os }}, R ${{ matrix.r }}${{ matrix.rust && format(', Rust {0}', matrix.rust) || '' }})
+    continue-on-error: ${{ matrix.experimental || false }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,11 +58,13 @@ jobs:
           - {os: ubuntu-latest, r: release, manual: true}
           - {os: ubuntu-latest, r: devel}
           - {os: macos-latest, r: release}
-          - {os: windows-latest, r: release}
-          - {os: windows-latest, r: devel}
-          # Windows passed with Rust 1.99 and crashes on the first Rust call
-          # with 1.101: this job tells the toolchain apart from the code.
+          # On Windows, R dies on the first call into Rust when the package is
+          # built with Rust 1.100 or later (x86_64-pc-windows-gnu, R 4.6 /
+          # Rtools45): the same code passes with 1.99.1. Check with 1.99.1,
+          # and keep an allowed-to-fail stable job to see when that changes.
           - {os: windows-latest, r: release, rust: 1.99.1}
+          - {os: windows-latest, r: devel, rust: 1.99.1}
+          - {os: windows-latest, r: release, rust: stable, experimental: true}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@master

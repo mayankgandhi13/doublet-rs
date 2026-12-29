@@ -28,7 +28,9 @@
   does everything with `options(doubletrs.lean = FALSE)`.
 * Installing on Windows with Rust 1.101 or later failed to link: the
   package now links `synchronization` and `dbghelp` as Rust's standard
-  library requires.
+  library requires. Built with Rust 1.100 or later on Windows (R 4.6,
+  Rtools45), R still crashes on the first call into Rust; build with Rust
+  1.99 there for now.
 
 # doubletrs 0.1.0
 
