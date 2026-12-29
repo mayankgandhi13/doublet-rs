@@ -7,21 +7,28 @@
   each cell is searched, and extra memory is a few MB at 100,000 cells.
   `find_neighbors()` no longer over-allocates either. Results are unchanged.
 * `doubletFinder()` and `paramSweep()` preprocess the merged real and
-  artificial cells with much less memory. Instead of building a Seurat object
-  of the merged counts and several dense copies of the scaled data, the
-  variable features are found with Seurat's own `vst` code on blocks of genes,
-  only those features are normalised (with each cell's all-gene total),
-  scaled with Seurat's `ScaleData()` and passed to `irlba()` as Seurat's
-  `RunPCA()` does, and the merged counts are freed as soon as they are no
-  longer needed. The variable features, PCs, pANN and the random number
-  stream afterwards are identical to the Seurat path. Under a 14 GiB cap,
-  100,000 shallow cells (332 genes per cell) went from out of memory to a
-  10.2 GiB peak, and 50,000 cells at brain-like depth (2,300 genes per cell)
-  from out of memory to 10.0 GiB; most of it is Seurat's own preprocessing
-  of the real cells. The lean path covers LogNormalize, `vst` variable
+  artificial cells with much less memory, on Seurat 5 and 6. Instead of
+  building a Seurat object of the merged counts and normalising and scaling
+  every gene, each step calls the Seurat method that path reaches, on small
+  inputs: the variable features are found from the counts (on blocks of
+  genes before Seurat 5.6), cells are normalised in blocks keeping only the
+  variable features, those are scaled in blocks, and `RunPCA()` runs on the
+  result. The merged counts are freed as soon as they are no longer needed.
+  The PCs, pANN and the random number stream afterwards are identical to the
+  Seurat path (checked with Seurat 5.5.1 and 6.0.1).
+* `doubletFinder()` and `paramSweep()` no longer copy the counts:
+  `LayerData()` copies the whole layer, so the counts matrix of a Seurat v5
+  assay is now used directly when it holds every feature and cell.
+* Together: under a 14 GiB cap with Seurat 6.0.1, 100,000 cells at
+  brain-like depth (2,300 genes per cell) went from out of memory to a
+  12.6 GiB peak for the whole run, most of it Seurat's own preprocessing of
+  the real cells. The lean path covers LogNormalize, `vst` variable
   features, linear `ScaleData()` and standard `RunPCA()`; other workflows
-  (SCTransform, other normalisations) still go through Seurat, as does
-  everything with `options(doubletrs.lean = FALSE)`.
+  (SCTransform, other normalisations, v3 assays) still go through Seurat, as
+  does everything with `options(doubletrs.lean = FALSE)`.
+* Installing on Windows with Rust 1.101 or later failed to link: the
+  package now links `synchronization` and `dbghelp` as Rust's standard
+  library requires.
 
 # doubletrs 0.1.0
 
