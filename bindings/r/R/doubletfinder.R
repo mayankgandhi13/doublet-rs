@@ -240,7 +240,24 @@ check_seurat <- function() {
 
 # LayerData() reads both Seurat v5 and older objects with SeuratObject >= 5.
 # (DoubletFinder's GetAssayData(slot = ) branch for old objects is defunct.)
+#
+# LayerData() subsets the layer by features and cells, which copies all the
+# counts even when it keeps them all (1.3 GiB for 50,000 cells at brain
+# depth). When the counts layer is one sparse matrix of every feature and
+# cell, return that matrix with their names instead: the same matrix, with
+# its data shared with the Seurat object.
 seurat_counts <- function(seu) {
+  assay <- seu[["RNA"]]
+  if (inherits(assay, "Assay5")) {
+    counts <- methods::slot(assay, "layers")[["counts"]]
+    features <- SeuratObject::Features(assay, layer = "counts")
+    cells <- SeuratObject::Cells(assay, layer = "counts")
+    if (inherits(counts, "dgCMatrix") &&
+        identical(dim(counts), c(length(features), length(cells)))) {
+      counts@Dimnames <- list(features, cells)
+      return(counts)
+    }
+  }
   SeuratObject::LayerData(seu, assay = "RNA", layer = "counts")
 }
 
@@ -263,6 +280,9 @@ with_doublets <- function(data, n_doublets, threads) {
 merged_box <- function(data, n_doublets, threads) {
   box <- new.env(parent = emptyenv())
   box$counts <- with_doublets(data, n_doublets, threads)
+  # The doublets and their copies are garbage now; R would keep them (2 GiB
+  # at 100,000 cells) until well into the preprocessing.
+  invisible(gc(verbose = FALSE))
   box
 }
 

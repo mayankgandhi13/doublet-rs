@@ -66,6 +66,12 @@ seurat5 <- function(selection.method = "vst") {
   Seurat::RunPCA(s, npcs = 10, verbose = FALSE)
 }
 
+test_that("seurat_counts() gives LayerData()'s counts", {
+  s <- seurat5()
+  expect_identical(doubletrs:::seurat_counts(s), SeuratObject::LayerData(s, layer = "counts"))
+  expect_identical(doubletrs:::seurat_counts(seu), SeuratObject::LayerData(seu, layer = "counts"))
+})
+
 test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is checked for Seurat 5 and 6")
   # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged
