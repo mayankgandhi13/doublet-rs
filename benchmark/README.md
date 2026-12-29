@@ -31,31 +31,49 @@ thinned): treat the numbers below as a preview, not results.
    memory: at 50k cells they added 2.5 and 4.3 GiB (dense 2,000 genes × 66,667
    cells, copied several times), and 100k cells ran out of memory under 14 GiB.
    **Fixed with a lean merged-PCA path** (`bindings/r/R/doubletfinder.R`,
-   `merged_pcs_lean()`): it computes the merged variable features as Seurat does
-   (`vst` on counts), normalises only those genes using each cell's all-gene total,
-   scales them with Seurat's own `ScaleData()`, and calls `irlba()` exactly as
-   `RunPCA()` does (same `set.seed(42)`). PCs and pANN are bit-identical to the
-   Seurat path (hm-6k 6,806 / 6,806 cells, pbmc-ch 15,272 / 15,272, pbmc_small;
-   Seurat 3 and 5 objects), and so is the random number state afterwards, which
-   `paramSweep()` relies on. Other workflows (SCTransform, non-`vst` features)
-   fall back to Seurat; `options(doubletrs.lean = FALSE)` forces it.
+   `merged_pcs_lean()`): it finds the merged variable features with Seurat's own
+   `vst` C++ code on blocks of genes (no Seurat object of the merged counts, which
+   alone copied them for +5 GiB at 50k deep cells), normalises only those genes
+   using each cell's all-gene total, scales them with Seurat's own `ScaleData()`,
+   and calls `irlba()` exactly as `RunPCA()` does (same `set.seed(42)`). The
+   merged counts are freed before scaling. Variable features, PCs and pANN are
+   bit-identical to the Seurat path (hm-6k 6,806 / 6,806 cells, pbmc-ch 15,272 /
+   15,272, pbmc_small; Seurat 3 and 5 objects), and so is the random number state
+   afterwards, which `paramSweep()` relies on. Other workflows (SCTransform,
+   non-`vst` features) fall back to Seurat; `options(doubletrs.lean = FALSE)`
+   forces it.
+3. **At brain-like depth, Seurat's own preprocessing is the limit at 100k cells.**
+   `deep-50k` / `deep-100k` are resampled from hm-6k thinned to about 2,300
+   genes per cell (115M / 230M nonzeros), close to the 1.3M-brain data. The
+   shared preprocessing stage (`CreateSeuratObject` … `RunPCA`, the same for both
+   tools) peaks at 8.6 GiB for 50k cells; at 100k it was killed under a 15 GiB
+   cap before doublet detection started. doubletrs's own detection at 50k deep
+   cells adds 5.7 GiB on top of the 4.3 GiB Seurat object (peak 10.0 GiB).
 
 | Preview (14 GiB cap, 4 threads) | Cells | DoubletFinder | doubletrs 0.1.0 | after kNN fix | after lean PCA (this version) |
 |---|---:|---|---|---|---|
 | hm-6k (real, 4,000 genes/cell) | 6,806 | 5.4 GiB | 5.0 GiB | 4.4 GiB | – |
 | resampled PBMC (332 genes/cell) | 50,000 | out of memory (tried to allocate 33.1 GiB) | out of memory | 8.9 GiB | **5.3 GiB**, 44 s |
-| resampled PBMC (332 genes/cell) | 100,000 | not run | not run | out of memory | **10.3 GiB**, 104 s |
+| resampled PBMC (332 genes/cell) | 100,000 | not run | not run | out of memory | **10.2 GiB**, 96 s |
+| deep resample (2,300 genes/cell) | 50,000 | not run | not run | out of memory | **10.0 GiB**, 77 s |
+| deep resample (2,300 genes/cell) | 100,000 | – | – | – | Seurat's preprocessing runs out of memory (15 GiB cap), before detection |
 
+Times are the `doubletFinder()` call (4 threads); peaks are the whole run.
 DoubletFinder's refused allocation matches the model exactly: 8 bytes ×
-(50,000 / 0.75)² = 33.1 GiB. At 100k cells, 8.5 GiB of the 10.3 GiB is Seurat's
-own preprocessing of the real cells (load, `NormalizeData` … `RunPCA`), which
-any Seurat user pays before doublet detection starts; doublet detection adds
-about 1.8 GiB.
+(50,000 / 0.75)² = 33.1 GiB. At 100k shallow cells, 8.5 GiB of the 10.2 GiB is
+Seurat's own preprocessing of the real cells (load, `NormalizeData` … `RunPCA`),
+which any Seurat user pays before doublet detection starts.
 
-**What this means for the claim.** On shallow data, 100k cells now fit in
-16 GB with room to spare. The 1.3M-brain cells have about 6× more genes per
-cell, so Seurat's own share is larger: measure `brain-100k` and `brain-200k`
-first on Saturday (step 3 of the schedule) before deciding the headline.
+**What this means for the claim.** On shallow data, 100k cells fit in 16 GB
+with room to spare. At brain depth, doubletrs fits 50k cells in 10 GiB where
+DoubletFinder needs 33 GiB for its distance matrix alone, but at 100k cells
+Seurat's standard preprocessing alone needs more than 15 GiB. So `brain-100k`
+likely fails in the preprocess stage for *both* tools under a 16 GiB cap, and
+the result row will say so (stage `preprocess`). Run `brain-100k` first on
+Saturday (step 3 of the schedule). If it fails in preprocessing, the honest
+headline is the largest brain size that completes (50k), plus the shallow
+100k row, plus "DoubletFinder needs 8·(N/0.75)² bytes: 33 GiB at 50k cells,
+133 GiB at 100k".
 
 ## Datasets
 

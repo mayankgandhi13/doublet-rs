@@ -7,17 +7,21 @@
   each cell is searched, and extra memory is a few MB at 100,000 cells.
   `find_neighbors()` no longer over-allocates either. Results are unchanged.
 * `doubletFinder()` and `paramSweep()` preprocess the merged real and
-  artificial cells with much less memory. Instead of building a full Seurat
-  object and several dense copies of the scaled data, only the variable
-  features are normalised (with each cell's all-gene total), scaled with
-  Seurat's `ScaleData()` and passed to `irlba()` as Seurat's `RunPCA()` does.
-  The PCs, pANN and the random number stream afterwards are identical to the
-  Seurat path. On 100,000 cells, peak memory of a full run fell from over
-  14 GiB (out of memory) to 10.3 GiB, most of it Seurat's own preprocessing.
-  The lean path covers LogNormalize, `vst` variable features, linear
-  `ScaleData()` and standard `RunPCA()`; other workflows (SCTransform,
-  other normalisations) still go through Seurat, as does everything with
-  `options(doubletrs.lean = FALSE)`.
+  artificial cells with much less memory. Instead of building a Seurat object
+  of the merged counts and several dense copies of the scaled data, the
+  variable features are found with Seurat's own `vst` code on blocks of genes,
+  only those features are normalised (with each cell's all-gene total),
+  scaled with Seurat's `ScaleData()` and passed to `irlba()` as Seurat's
+  `RunPCA()` does, and the merged counts are freed as soon as they are no
+  longer needed. The variable features, PCs, pANN and the random number
+  stream afterwards are identical to the Seurat path. Under a 14 GiB cap,
+  100,000 shallow cells (332 genes per cell) went from out of memory to a
+  10.2 GiB peak, and 50,000 cells at brain-like depth (2,300 genes per cell)
+  from out of memory to 10.0 GiB; most of it is Seurat's own preprocessing
+  of the real cells. The lean path covers LogNormalize, `vst` variable
+  features, linear `ScaleData()` and standard `RunPCA()`; other workflows
+  (SCTransform, other normalisations) still go through Seurat, as does
+  everything with `options(doubletrs.lean = FALSE)`.
 
 # doubletrs 0.1.0
 
