@@ -318,9 +318,13 @@ merged_pcs_lean <- function(seu, box, PCs) {
   rm("counts", envir = box)
 
   features <- cmd$scale$features
-  if (!length(features)) {
+  if (length(features)) {
+    rows <- match(features, rownames(counts))
+  } else if (lean_vst_supported()) {
     # As Seurat: ScaleData() and RunPCA() fall back to the merged object's
-    # variable features. Same call as merged_pcs_seurat().
+    # variable features.
+    rows <- vst_rows(counts, cmd$variable)
+  } else {
     m <- SeuratObject::CreateSeuratObject(counts = counts)
     m <- find_variable_features(m, cmd$variable)
     features <- SeuratObject::VariableFeatures(m)
@@ -329,8 +333,6 @@ merged_pcs_lean <- function(seu, box, PCs) {
     # CreateSeuratObject() may rename features (e.g. "_" to "-"); its rows
     # are in the same order as `counts`.
     rows <- match(features, rownames_m)
-  } else {
-    rows <- match(features, rownames(counts))
   }
   rows <- rows[!is.na(rows)]
 
@@ -377,6 +379,58 @@ merged_pcs_lean <- function(seu, box, PCs) {
   }
   dimnames(embeddings) <- list(cells, paste0("PC_", seq_len(npcs)))
   embeddings[, PCs, drop = FALSE]
+}
+
+# vst_rows() reproduces FindVariableFeatures() on a new Seurat object, whose
+# RNA assay is a v5 Assay5 unless the user asked Seurat for v3 assays.
+lean_vst_supported <- function() {
+  ns <- asNamespace("Seurat")
+  identical(getOption("Seurat.object.assay.version", "v5"), "v5") &&
+    all(vapply(c("FindVariableFeatures.StdAssay", "SparseRowVar2", "SparseRowVarStd"),
+               exists, logical(1), envir = ns, inherits = FALSE))
+}
+
+# Seurat's internal function `name`; lean_vst_supported() checks they exist.
+seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inherits = FALSE)
+
+# The merged object's "vst" variable features, as row indices of `counts` in
+# rank order, without a Seurat object (which copies the counts) and without
+# transposing all of them at once.
+#
+# This is Seurat's VST.dgCMatrix(), as FindVariableFeatures.StdAssay() calls
+# it: the span and clip that reach it are StdAssay's own `span` and `clip`
+# (it takes the recorded loess.span and clip.max in `...` and ignores
+# them). Seurat's C++ row variances treat each gene on its own, so running
+# them on blocks of genes gives exactly the same numbers. They are Seurat's
+# own compiled functions, not a copy, so the floating point matches on every
+# platform.
+vst_rows <- function(counts, command, block = 2000L) {
+  defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
+  span <- eval(defaults$span)
+  clip <- eval(defaults$clip)
+  nselect <- command$nfeatures
+
+  row_var <- seurat_internal("SparseRowVar2")
+  row_var_std <- seurat_internal("SparseRowVarStd")
+  n_genes <- nrow(counts)
+  mean <- Matrix::rowMeans(counts)
+  blocks <- split(seq_len(n_genes), ceiling(seq_len(n_genes) / block))
+  variance <- numeric(n_genes)
+  for (b in blocks) {
+    variance[b] <- row_var(counts[b, , drop = FALSE], mean[b], FALSE)
+  }
+  expected <- numeric(n_genes)
+  not_const <- variance > 0
+  info <- data.frame(mean = mean, variance = variance)
+  fit <- stats::loess(log10(variance) ~ log10(mean), data = info[not_const, , drop = TRUE], span = span)
+  expected[not_const] <- 10^fit$fitted
+  sd <- sqrt(expected)
+  vmax <- clip %||% sqrt(ncol(counts))
+  standardized <- numeric(n_genes)
+  for (b in blocks) {
+    standardized[b] <- row_var_std(counts[b, , drop = FALSE], mean[b], sd[b], vmax, FALSE)
+  }
+  utils::head(order(standardized, decreasing = TRUE), nselect)
 }
 
 find_variable_features <- function(m, command) {

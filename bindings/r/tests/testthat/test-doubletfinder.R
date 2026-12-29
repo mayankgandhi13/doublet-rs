@@ -71,6 +71,18 @@ test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   }
 })
 
+test_that("vst_rows() picks Seurat's variable features, in rank order", {
+  counts <- doubletrs:::seurat_counts(seu)
+  for (args in list(list(), list(loess.span = 0.5, nfeatures = 30, clip.max = 4))) {
+    s <- SeuratObject::CreateSeuratObject(counts)
+    s <- do.call(Seurat::FindVariableFeatures, c(list(s, verbose = FALSE), args))
+    expected <- match(SeuratObject::VariableFeatures(s), rownames(s))
+    # Small blocks, so blocking is exercised.
+    got <- doubletrs:::vst_rows(counts, s@commands$FindVariableFeatures.RNA, block = 37L)
+    expect_identical(got, expected)
+  }
+})
+
 test_that("workflows the lean path does not cover go through Seurat", {
   out <- pcs_both_ways(seurat5("mean.var.plot"), 1:5)
   expect_false(out$supported)
