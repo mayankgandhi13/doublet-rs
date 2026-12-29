@@ -49,7 +49,7 @@ jobs:
   check:
     needs: build
     runs-on: ${{ matrix.os }}
-    name: check (${{ matrix.os }}, R ${{ matrix.r }})
+    name: check (${{ matrix.os }}, R ${{ matrix.r }}${{ matrix.rust && format(', Rust {0}', matrix.rust) || '' }})
     strategy:
       fail-fast: false
       matrix:
@@ -59,10 +59,14 @@ jobs:
           - {os: macos-latest, r: release}
           - {os: windows-latest, r: release}
           - {os: windows-latest, r: devel}
+          # Windows passed with Rust 1.99 and crashes on the first Rust call
+          # with 1.101: this job tells the toolchain apart from the code.
+          - {os: windows-latest, r: release, rust: 1.99.1}
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ matrix.rust || 'stable' }}
           targets: ${{ runner.os == 'Windows' && 'x86_64-pc-windows-gnu' || '' }}
       - uses: r-lib/actions/setup-pandoc@v2
       - uses: r-lib/actions/setup-tinytex@v2
@@ -88,10 +92,19 @@ jobs:
           manual <- identical(Sys.getenv("CHECK_MANUAL"), "true")
           args <- c("--as-cran", if (!manual) "--no-manual")
           rcmdcheck::rcmdcheck(tarball, args = args, error_on = "warning", check_dir = "check")
+      - name: Show example and test output
+        if: failure()
+        shell: bash
+        run: |
+          cd check/doubletrs.Rcheck || exit 0
+          for f in 00install.out doubletrs-Ex.Rout tests/testthat.Rout.fail; do
+            [ -f "$f" ] && { echo "::group::$f"; tail -n 60 "$f"; echo "::endgroup::"; }
+          done
+          exit 0
       - uses: actions/upload-artifact@v4
         if: failure()
         with:
-          name: check-${{ matrix.os }}-${{ matrix.r }}
+          name: check-${{ matrix.os }}-${{ matrix.r }}${{ matrix.rust && format('-rust-{0}', matrix.rust) || '' }}
           path: check
 
   # Installs the tarball with the oldest Rust we claim to support.
