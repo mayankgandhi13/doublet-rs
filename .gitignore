@@ -2,3 +2,9 @@
 dist/
 .DS_Store
 .Rhistory
+
+# Benchmark inputs and bulky per-run files
+benchmark/data/
+benchmark/results/**/*.scores.csv.gz
+benchmark/results/**/*.pid
+*.sif

@@ -1,0 +1,256 @@
+# Memory benchmark: doubletrs vs DoubletFinder
+
+The question: does doubletrs run large datasets on a 16 GB laptop, where
+DoubletFinder needs 64 GB+? This directory measures peak memory, runtime and
+agreement for both tools on the same data, with the same settings, under a
+**hard 16 GiB memory cap with swap disabled**, and records the evidence for
+each run.
+
+## Before you start: what the dry run found
+
+These scripts were tested end to end in a 4-core, 15.7 GiB container. The real
+10x datasets could not be downloaded there, so the larger cases used
+**resampled** PBMC data (cells drawn with replacement from `pbmc-ch`, counts
+thinned): treat the numbers below as a preview, not results.
+
+1. **doubletrs 0.1.0 (the CRAN release) has a quadratic memory bug in exact
+   kNN.** `nearest()` kept a buffer the size of the whole dataset alive for every
+   real cell (`truncate()` keeps capacity, and `collect()` reused it in place):
+   extra memory of 0.5 / 2.1 / 8.2 GiB at 5k / 10k / 20k cells, about 16 bytes per
+   real-cell × total-cell pair, which is *more* than DoubletFinder's 8-byte distance
+   matrix. Under a 14 GiB cap, doubletrs 0.1.0 ran out of memory at 50k cells.
+   **Fixed on this branch** (`src/knn.rs`): pANN is now counted as each cell is
+   searched. Extra memory is 25 MB at 100k cells; pANN is still identical to
+   DoubletFinder's (6,806 / 6,806 cells on hm-6k), and all Rust and R tests pass.
+   The R package version is now `0.1.0.9000`, so every result row records which
+   code ran. Benchmark this branch, and say "development version" until a CRAN
+   0.1.1 is out.
+2. **After the fix, the limit is Seurat, not Rust.** Like DoubletFinder,
+   `doubletrs::doubletFinder()` re-runs Seurat (`ScaleData`, `RunPCA`) on the
+   merged real + artificial cells, while the user's own Seurat object is still in
+   memory. At 50k cells, `ScaleData` added 2.5 GiB and `RunPCA` 4.3 GiB (dense
+   2,000 genes × 66,667 cells, copied several times). This grows linearly, not
+   quadratically, but with a large constant.
+
+| Preview (14 GiB cap, 4 threads) | Cells | DoubletFinder | doubletrs 0.1.0 | doubletrs (this branch) |
+|---|---:|---|---|---|
+| hm-6k (real, 4,000 genes/cell) | 6,806 | 5.4 GiB | 5.0 GiB | 4.4 GiB |
+| resampled PBMC (332 genes/cell) | 50,000 | out of memory (tried to allocate 33.1 GiB) | out of memory | **8.9 GiB**, 53 s |
+| resampled PBMC (332 genes/cell) | 100,000 | not run | not run | out of memory (Seurat preprocessing alone: 8.5 GiB) |
+
+DoubletFinder's refused allocation matches the model exactly: 8 bytes ×
+(50,000 / 0.75)² = 33.1 GiB.
+
+**What this means for the claim.** "Datasets DoubletFinder cannot run in 16 GB
+(≈35k+ cells) run in 16 GB with doubletrs" looks solid. "100k+ cells on a 16 GB
+laptop" probably does not hold yet, even for shallow cells. The 1.3M-brain cells
+have about 6× more genes per cell, so expect the limit somewhere between 50k and
+100k cells. Measure it Saturday morning (step 3 of the schedule) before deciding
+what to claim. If you want 100k+, the next fix is a leaner merged-PCA path: only
+the original variable genes need normalising, scaling and PCA (`FindVariableFeatures`
+on the merged data is computed but never used). It must be re-checked for
+exactness against DoubletFinder before you rely on it.
+
+## Datasets
+
+| Name | Cells | Source | Why |
+|---|---:|---|---|
+| `pdx-MULTI` | 10,296 | Xi & Li 2021, [Zenodo 4062232](https://zenodo.org/records/4062232) | known doublets (MULTI-seq) |
+| `pbmc-ch` | 15,272 | same | known doublets (cell hashing) |
+| `HMEC-orig-MULTI` | 26,426 | same | known doublets, largest with ground truth |
+| `pbmc-68k` | ~68,500 | 10x Genomics, Fresh 68k PBMCs (Donor A), Zheng et al. 2017 | a standard real dataset in the "50k" range |
+| `brain-10k` … `brain-200k` | 10k, 25k, 50k, 100k, 200k | 10x Genomics, 1.3 Million Brain Cells from E18 Mice | size ladder: nested random subsamples, so only size changes |
+
+`benchmark/fetch_data.sh` downloads everything (about 6 GB) and
+`prepare_data.R` converts it (cells with ≥ 200 detected genes; nested
+subsamples, seed 2026; a `manifest.tsv` records each file). The 10x files are
+fetched from `cf.10xgenomics.com`; if a URL has moved, find the dataset on
+10xgenomics.com/datasets and save it under the name the script prints.
+
+There are no public datasets with experimentally identified doublets much
+beyond 26k cells, so accuracy against ground truth comes from the three Xi & Li
+sets. On the large sets, accuracy is checked as **agreement with
+DoubletFinder** on the same seed. Wherever DoubletFinder can run, it should be
+exact (identical pANN for every cell), which is a stronger statement than
+"similar AUPRC".
+
+## What is measured, and why it is trustworthy
+
+Each case is one dataset × one tool × one seed, in a **fresh R process**
+(`run_one.R`), wrapped by `run_case.sh`:
+
+- **Pipeline, identical for both tools:** load → `NormalizeData`,
+  `FindVariableFeatures`, `ScaleData`, `RunPCA` → `doubletFinder(PCs = 1:10,
+  pN = 0.25, pK = 0.09, nExp = 7.5% or the true count)`. Only the package that
+  provides `doubletFinder()` differs. pK is fixed (as in `validation/`) because
+  neither tool's memory depends on it.
+- **Peak memory:** the kernel's high-water mark of resident memory
+  (`VmHWM`), reset between stages through `/proc/self/clear_refs`. So you get
+  exact peaks for load, Seurat preprocessing (shared) and doublet detection, not
+  samples. The headline is the peak of the whole process.
+- **Memory over time:** RSS and swap sampled every second (`.rss.tsv`), for the
+  timeline figure.
+- **Time:** wall time per stage. Headline: the `doubletFinder()` call, median of 3 seeds.
+- **The cap is verified, not assumed:** `run_case.sh` reads the memory limit
+  from the process's cgroup (v1 or v2, walking up to parents). With
+  `BENCH_REQUIRE_CAP_GIB` set, it refuses to run unless the limit is in force.
+  It refuses if swap is possible, unless you set `BENCH_ALLOW_SWAP=1`. It reads
+  the cgroup's OOM-kill counter before and after, so "out of memory" means the
+  kernel killed the run, or R refused an allocation (the requested size is recorded).
+- **Pinned software:** R 4.4 and Seurat 5 from conda-forge; DoubletFinder at commit
+  `1b244d8` (2.0.6); doubletrs from this checkout. Versions, the commit, BLAS,
+  CPU model and host are written into every result row. BLAS is single-threaded
+  for both tools; doubletrs gets the job's CPUs as threads, and DoubletFinder is
+  single-threaded by design (say so when quoting times).
+
+Enforcing the cap:
+
+| Where | How | Swap off |
+|---|---|---|
+| Laptop, Docker | `docker run --memory=16g` | `--memory-swap=16g` (same value) |
+| Linux, no Docker | `systemd-run --user --scope -p MemoryMax=16G` | `-p MemorySwapMax=0` |
+| Explorer | `sbatch --mem=16G` (the job's memory cgroup) | checked; set `BENCH_ALLOW_SWAP=1` only if nodes have swap and Slurm does not limit it, then check the swap column |
+
+Docker Desktop (macOS/Windows) runs containers inside a VM. On a 16 GB Mac the
+VM cannot get 16 GB, so give it 14 GB and use `CAP=12g`. A 12 GiB result is a
+*stronger* claim (it leaves room for the OS and a browser). Without Docker,
+`MODE=native` runs directly and records peak RSS with `/usr/bin/time -l`. That
+proves it ran on the laptop, but macOS compresses and swaps memory instead of
+failing, so the hard-cap numbers should come from Docker or Explorer.
+
+## How to run
+
+Everything runs from the repository root.
+
+### Laptop (Docker)
+
+```bash
+docker build -f benchmark/container/Dockerfile -t doubletrs-bench .
+```
+
+```bash
+RSCRIPT="docker run --rm -v $PWD:$PWD -w $PWD doubletrs-bench Rscript" benchmark/fetch_data.sh
+```
+
+```bash
+CPUS=8 benchmark/bench_local.sh benchmark/cases/smoke.tsv
+```
+
+```bash
+CPUS=8 benchmark/bench_local.sh benchmark/cases/laptop.tsv
+```
+
+```bash
+docker run --rm -v $PWD:$PWD -w $PWD doubletrs-bench Rscript benchmark/report.R benchmark/results
+```
+
+### Explorer (Slurm + Apptainer)
+
+```bash
+mkdir -p /scratch/$USER/doublet-rs/logs && sbatch benchmark/hpc/build.sbatch
+```
+
+If `--fakeroot` builds are not allowed, build on the laptop and copy the image:
+`docker save doubletrs-bench -o doubletrs-bench.tar`, `scp` it to
+`/scratch/$USER/doublet-rs/`, then on Explorer
+`apptainer build /scratch/$USER/doublet-rs/doubletrs-bench.sif docker-archive://doubletrs-bench.tar`.
+
+```bash
+sbatch benchmark/hpc/prepare.sbatch
+```
+
+The headline grid (46 runs, at most 12 at a time, hard 16 GiB cap):
+
+```bash
+sbatch --mem=16G --array=1-$(grep -vc '^#' benchmark/cases/capped.tsv)%12 benchmark/hpc/bench.sbatch benchmark/cases/capped.tsv capped-16G
+```
+
+Uncapped reference runs (how much the out-of-memory runs really need, and
+DoubletFinder's scores at 50k–100k for the agreement check). DoubletFinder at
+100k cells needs ~150 GB, so check which partitions have large-memory nodes
+(`sinfo -o "%P %m %N"`) and adjust `--mem` and `--partition`:
+
+```bash
+sbatch --mem=256G --array=1-$(grep -vc '^#' benchmark/cases/reference.tsv) benchmark/hpc/bench.sbatch benchmark/cases/reference.tsv reference
+```
+
+To keep timings comparable, pin one CPU type: list features with
+`sinfo -p short -o "%f" | sort -u` and add `--constraint=<feature>` to both
+`sbatch` commands. Then build the report:
+
+```bash
+apptainer exec -B $PWD /scratch/$USER/doublet-rs/doubletrs-bench.sif Rscript benchmark/report.R benchmark/results 16
+```
+
+## Outputs
+
+`report.R` writes `benchmark/results/report/`:
+
+- `summary.md`: headline table (peak memory and detection time per dataset and
+  tool, with "out of memory at 16 GiB (needs N GiB)" where a run failed),
+  accuracy against known doublets, and agreement with DoubletFinder (identical
+  pANN, max difference, Pearson r, shared doublet calls).
+- `memory.png/.svg`: peak memory vs cells, log scale, with the 16 GiB line,
+  measured points, ✕ for out-of-memory runs, Seurat-alone memory, and
+  DoubletFinder's predicted curve (Seurat-alone + 8 bytes × (cells/0.75)²),
+  clearly labelled as predicted.
+- `runtime.png/.svg`: detection time vs cells.
+- `timeline.png/.svg`: memory over time for one dataset, preferably one where
+  DoubletFinder runs out of memory and doubletrs finishes. This is the most
+  readable figure for a blog post.
+- `runs.csv`, `summary.csv`, `agreement.csv`: everything behind the tables.
+
+Copy the figures you use into the repository (e.g. `docs/`); per-run score
+files are git-ignored.
+
+### Templates (fill in from summary.md; do not round in your favour)
+
+README, replacing "Memory benchmarks are next":
+
+> **Memory.** Under a hard 16 GiB memory cap (cgroup, swap off), doubletrs ran
+> doublet detection on up to **N** cells (peak **X** GiB), while DoubletFinder ran
+> out of memory from **M** cells; at **M** cells it needs **Y** GiB (measured
+> uncapped). Scores were identical to DoubletFinder's wherever both ran (**n / n**
+> cells). Full table and method: [benchmark/](benchmark/).
+
+CV bullet:
+
+> Built doubletrs (Rust + R/extendr, on CRAN), a reimplementation of the
+> DoubletFinder doublet detector that reproduces its scores exactly while cutting
+> peak memory from **Y** GB to **X** GB at **M** cells, running **N**-cell datasets
+> within a 16 GB memory cap; found and fixed a quadratic-memory bug through
+> per-stage memory profiling.
+
+Substack outline: (1) the 64 GB problem, and why the distance matrix is
+8 × N² bytes; (2) how to measure memory honestly (cgroup cap, swap off, kernel
+high-water mark, refusing unverified runs); (3) the bug the benchmark found in
+my own code (`truncate` + in-place `collect`); (4) results: the memory figure
+and the timeline figure, the table; (5) exactness, as identical pANN; (6) the
+remaining wall: Seurat itself, and what would remove it.
+
+## Weekend schedule
+
+Approximate times; Explorer queue waits are not included.
+
+**Saturday**
+
+| When | What | How long |
+|---|---|---|
+| 09:00 | Review and merge the kNN fix on this branch; build the Docker image; run `cases/smoke.tsv` (checks the image, cap and harness) | 45 min |
+| 10:00 | Explorer: `git pull`, `build.sbatch`, then `prepare.sbatch` (4 GB download + subsampling) | 1–2 h, unattended |
+| 10:00 | Meanwhile on the laptop: `fetch_data.sh` (same downloads) | 1 h |
+| 11:30 | **Decision point.** Run `brain-50k` and `brain-100k` with doubletrs under the cap first (two lines of `capped.tsv` as their own cases file). This decides the claim. If 100k is out of memory, decide now: claim the largest size that fits, or spend the afternoon on the lean merged-PCA path. | 1 h |
+| 12:30 | Submit the full capped grid (46 runs) | 3–4 h, unattended |
+| 12:30 | Laptop: `cases/laptop.tsv` (the "on my laptop" demonstration) | 2–3 h, unattended |
+| 16:30 | Submit `reference.tsv` on a large-memory partition | 2–4 h, unattended |
+| 17:00 | First `report.R` pass: check statuses, swap column, CPU models; resubmit failures | 1 h |
+
+**Sunday**
+
+| When | What | How long |
+|---|---|---|
+| 09:00 | Resubmit anything missing; final `report.R` | 1 h |
+| 10:00 | Read every number in `summary.md` against the raw `runs.csv`; check one OOM log by hand; copy figures to `docs/` | 1 h |
+| 11:00 | README: Memory section, update the checklist and the "next" note; NEWS for 0.1.1 | 1 h |
+| 13:00 | Substack draft from the outline; CV bullet | 3 h |
+| 16:00 | Optional: prepare the CRAN 0.1.1 submission with the fix, so "on CRAN" and the measured numbers refer to the same code | 1 h |

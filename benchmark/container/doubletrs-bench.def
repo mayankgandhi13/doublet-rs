@@ -1,0 +1,25 @@
+# Apptainer recipe, same contents as the Dockerfile. Build from the repository
+# root (on Explorer, inside a compute job; see benchmark/hpc/build.sbatch):
+#
+#   apptainer build --fakeroot doubletrs-bench.sif benchmark/container/doubletrs-bench.def
+Bootstrap: docker
+From: condaforge/miniforge3:25.3.1-0
+
+%files
+    benchmark/container/environment.yml /opt/bench/environment.yml
+    benchmark/container/install.R /opt/bench/install.R
+    Cargo.toml /opt/doublet-rs/Cargo.toml
+    Cargo.lock /opt/doublet-rs/Cargo.lock
+    src /opt/doublet-rs/src
+    bindings/r /opt/doublet-rs/bindings/r
+
+%post
+    mamba env update -n base -f /opt/bench/environment.yml
+    mamba clean -afy
+    mamba list > /opt/bench/conda-lock.txt
+    # doubletrs from this checkout; DOUBLETRS_FROM=cran for the CRAN release.
+    DOUBLETRS_FROM=source NOT_CRAN=true Rscript /opt/bench/install.R
+
+%environment
+    export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
+    export DOUBLETFINDER_SHA=1b244d8f0d54b4b1cb4365639931bbb16f01e1cd

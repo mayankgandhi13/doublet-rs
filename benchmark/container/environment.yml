@@ -1,0 +1,22 @@
+# Software for the memory benchmark, all from conda-forge so the Docker image
+# (laptop) and the Apptainer image (Explorer) are built from the same list.
+# Exact versions end up in each result row and in /opt/bench/conda-lock.txt.
+name: base
+channels:
+  - conda-forge
+dependencies:
+  - r-base=4.4
+  - r-seurat=5
+  - r-seuratobject=5
+  - r-matrix
+  - r-fields        # DoubletFinder's distance matrix
+  - r-kernsmooth
+  - r-rocr
+  - r-prroc         # AUPRC / AUROC against known doublets
+  - r-hdf5r         # reading 10x .h5 files
+  - r-ggplot2
+  - r-remotes
+  - rust>=1.85      # doubletrs builds from source on Linux
+  - compilers
+  - make
+  - procps-ng

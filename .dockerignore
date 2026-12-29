@@ -1,0 +1,10 @@
+target
+dist
+.git
+validation/data
+benchmark/data
+benchmark/results
+bindings/r/src/rust/target
+bindings/r/src/rust/vendor
+*.sif
+*.tar

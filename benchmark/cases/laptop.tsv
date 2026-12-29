@@ -1,0 +1,7 @@
+# The "it runs on my 16 GB laptop" demonstration: one seed each, the sizes
+# that make the point. Runs serially in a few hours with bench_local.sh.
+brain-25k	DoubletFinder	1
+brain-25k	doubletrs	1
+brain-50k	DoubletFinder	1
+brain-50k	doubletrs	1
+brain-100k	doubletrs	1

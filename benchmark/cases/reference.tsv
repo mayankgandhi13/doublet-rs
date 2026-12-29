@@ -1,0 +1,9 @@
+# Uncapped reference runs on a large-memory node, for runs that ran out of
+# memory under the 16 GiB cap: how much they really need, and DoubletFinder's
+# scores for the agreement check. Submit with --mem large enough
+# (DoubletFinder needs ~8 x (cells / 0.75)^2 bytes for its distance matrix:
+# ~40 GB at 50k cells, ~70 GB at 68k, ~150 GB at 100k).
+brain-50k	DoubletFinder	1
+pbmc-68k	DoubletFinder	1
+brain-100k	DoubletFinder	1
+brain-200k	doubletrs	1

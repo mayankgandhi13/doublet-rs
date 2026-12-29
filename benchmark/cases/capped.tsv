@@ -1,0 +1,53 @@
+# Headline grid: every run under a hard 16 GiB cap, swap off.
+# Columns: dataset (file <dataset>.rds in the data dir), tool, seed.
+# DoubletFinder is expected to run out of memory from ~35k cells; one seed
+# is enough to show that. Everything that completes gets 3 seeds for timing.
+#
+# Known doublets (Xi & Li 2021), for accuracy:
+pdx-MULTI	doubletrs	1
+pdx-MULTI	doubletrs	2
+pdx-MULTI	doubletrs	3
+pdx-MULTI	DoubletFinder	1
+pdx-MULTI	DoubletFinder	2
+pdx-MULTI	DoubletFinder	3
+pbmc-ch	doubletrs	1
+pbmc-ch	doubletrs	2
+pbmc-ch	doubletrs	3
+pbmc-ch	DoubletFinder	1
+pbmc-ch	DoubletFinder	2
+pbmc-ch	DoubletFinder	3
+HMEC-orig-MULTI	doubletrs	1
+HMEC-orig-MULTI	doubletrs	2
+HMEC-orig-MULTI	doubletrs	3
+HMEC-orig-MULTI	DoubletFinder	1
+HMEC-orig-MULTI	DoubletFinder	2
+HMEC-orig-MULTI	DoubletFinder	3
+# Mouse brain size ladder (nested subsamples of 10x 1.3M neurons):
+brain-10k	doubletrs	1
+brain-10k	doubletrs	2
+brain-10k	doubletrs	3
+brain-10k	DoubletFinder	1
+brain-10k	DoubletFinder	2
+brain-10k	DoubletFinder	3
+brain-25k	doubletrs	1
+brain-25k	doubletrs	2
+brain-25k	doubletrs	3
+brain-25k	DoubletFinder	1
+brain-25k	DoubletFinder	2
+brain-25k	DoubletFinder	3
+brain-50k	doubletrs	1
+brain-50k	doubletrs	2
+brain-50k	doubletrs	3
+brain-50k	DoubletFinder	1
+pbmc-68k	doubletrs	1
+pbmc-68k	doubletrs	2
+pbmc-68k	doubletrs	3
+pbmc-68k	DoubletFinder	1
+brain-100k	doubletrs	1
+brain-100k	doubletrs	2
+brain-100k	doubletrs	3
+brain-100k	DoubletFinder	1
+brain-200k	doubletrs	1
+brain-200k	doubletrs	2
+brain-200k	doubletrs	3
+brain-200k	DoubletFinder	1

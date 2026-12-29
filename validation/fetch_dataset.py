@@ -8,6 +8,7 @@ you ask for, in resumable chunks.
 Usage:
     python3 validation/fetch_dataset.py --list
     python3 validation/fetch_dataset.py hm-6k pbmc-ch     # -> validation/data/<name>.rds
+    python3 validation/fetch_dataset.py --out benchmark/data pbmc-ch
 """
 
 import argparse
@@ -109,6 +110,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("names", nargs="*", help="dataset names, e.g. hm-6k")
     parser.add_argument("--list", action="store_true", help="list available datasets")
+    parser.add_argument("--out", type=Path, default=OUT_DIR,
+                        help="output directory (default: validation/data)")
     args = parser.parse_args()
 
     members = {
@@ -121,11 +124,11 @@ def main() -> None:
             print(f"{name:24s} {info.compress_size / 1e6:7.1f} MB")
         return
 
-    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    args.out.mkdir(parents=True, exist_ok=True)
     for name in args.names:
         if name not in members:
             sys.exit(f"unknown dataset {name!r}; run with --list")
-        dest = OUT_DIR / f"{name}.rds"
+        dest = args.out / f"{name}.rds"
         if dest.exists():
             print(f"  {dest.name}: already downloaded")
             continue

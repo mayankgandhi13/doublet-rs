@@ -1,0 +1,3 @@
+# Quick check that the container, data and harness work (~5 minutes).
+pdx-MULTI	doubletrs	1
+pdx-MULTI	DoubletFinder	1
