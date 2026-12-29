@@ -6,8 +6,10 @@ channels:
   - conda-forge
 dependencies:
   - r-base=4.4
-  - r-seurat=5
+  - r-seurat=5      # for its dependencies; install.R puts Seurat 6 on top
   - r-seuratobject=5
+  - r-pls           # new in Seurat 6
+  - r-rcppthread    # new in Seurat 6 (compiling)
   - r-matrix
   - r-fields        # DoubletFinder's distance matrix
   - r-kernsmooth

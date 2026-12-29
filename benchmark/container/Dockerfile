@@ -1,4 +1,4 @@
-# Benchmark image: R 4.4, Seurat 5, DoubletFinder (pinned commit) and
+# Benchmark image: R 4.4, Seurat 6, DoubletFinder (pinned commit) and
 # doubletrs. Build from the repository root:
 #
 #   docker build -f benchmark/container/Dockerfile -t doubletrs-bench .
