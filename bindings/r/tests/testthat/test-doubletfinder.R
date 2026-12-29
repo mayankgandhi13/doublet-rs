@@ -36,6 +36,47 @@ test_that("doubletFinder() matches a plain-R DoubletFinder computation exactly",
                   max(out$pANN_0.25_0.1_8[calls == "Singlet"])))
 })
 
+# Merged PCs both ways, with the random number state each leaves behind.
+pcs_both_ways <- function(seu, PCs) {
+  set.seed(5)
+  data <- doubletrs:::seurat_counts(seu)
+  merged <- doubletrs:::with_doublets(data, round(ncol(data) / 3), 2L)
+  run <- function(lean) {
+    old <- options(doubletrs.lean = lean)
+    on.exit(options(old))
+    set.seed(1)
+    pcs <- doubletrs:::merged_pcs(seu, merged, PCs, sct = FALSE)
+    list(pcs = pcs, next_draw = stats::runif(1))
+  }
+  list(lean = run(TRUE), full = run(FALSE), supported = doubletrs:::lean_supported(seu, merged))
+}
+
+seurat5 <- function(selection.method = "vst") {
+  s <- SeuratObject::CreateSeuratObject(doubletrs:::seurat_counts(seu))
+  s <- Seurat::NormalizeData(s, verbose = FALSE)
+  s <- Seurat::FindVariableFeatures(s, selection.method = selection.method, verbose = FALSE)
+  s <- Seurat::ScaleData(s, verbose = FALSE)
+  Seurat::RunPCA(s, npcs = 10, verbose = FALSE)
+}
+
+test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
+  skip_if_not_installed("irlba")
+  # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged
+  # variable features used).
+  for (s in list(seu, seurat5())) {
+    out <- pcs_both_ways(s, 1:5)
+    expect_true(out$supported)
+    expect_identical(out$lean$pcs, out$full$pcs)
+    expect_identical(out$lean$next_draw, out$full$next_draw)
+  }
+})
+
+test_that("workflows the lean path does not cover go through Seurat", {
+  out <- pcs_both_ways(seurat5("mean.var.plot"), 1:5)
+  expect_false(out$supported)
+  expect_identical(out$lean$pcs, out$full$pcs)
+})
+
 test_that("reuse.pANN only recomputes calls", {
   set.seed(1)
   out <- doubletFinder(seu, PCs = 1:5, pN = 0.25, pK = 0.1, nExp = 8)

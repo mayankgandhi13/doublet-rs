@@ -19,37 +19,43 @@ thinned): treat the numbers below as a preview, not results.
    extra memory of 0.5 / 2.1 / 8.2 GiB at 5k / 10k / 20k cells, about 16 bytes per
    real-cell × total-cell pair, which is *more* than DoubletFinder's 8-byte distance
    matrix. Under a 14 GiB cap, doubletrs 0.1.0 ran out of memory at 50k cells.
-   **Fixed on this branch** (`src/knn.rs`): pANN is now counted as each cell is
+   **Fixed on `main`** (`src/knn.rs`): pANN is now counted as each cell is
    searched. Extra memory is 25 MB at 100k cells; pANN is still identical to
    DoubletFinder's (6,806 / 6,806 cells on hm-6k), and all Rust and R tests pass.
    The R package version is now `0.1.0.9000`, so every result row records which
-   code ran. Benchmark this branch, and say "development version" until a CRAN
+   code ran. Benchmark `main`, and say "development version" until a CRAN
    0.1.1 is out.
-2. **After the fix, the limit is Seurat, not Rust.** Like DoubletFinder,
-   `doubletrs::doubletFinder()` re-runs Seurat (`ScaleData`, `RunPCA`) on the
-   merged real + artificial cells, while the user's own Seurat object is still in
-   memory. At 50k cells, `ScaleData` added 2.5 GiB and `RunPCA` 4.3 GiB (dense
-   2,000 genes × 66,667 cells, copied several times). This grows linearly, not
-   quadratically, but with a large constant.
+2. **After that fix, the limit was Seurat's re-processing of the merged cells.**
+   Like DoubletFinder, `doubletFinder()` re-ran `ScaleData` and `RunPCA` on the
+   merged real + artificial cells while the user's own Seurat object was still in
+   memory: at 50k cells they added 2.5 and 4.3 GiB (dense 2,000 genes × 66,667
+   cells, copied several times), and 100k cells ran out of memory under 14 GiB.
+   **Fixed with a lean merged-PCA path** (`bindings/r/R/doubletfinder.R`,
+   `merged_pcs_lean()`): it computes the merged variable features as Seurat does
+   (`vst` on counts), normalises only those genes using each cell's all-gene total,
+   scales them with Seurat's own `ScaleData()`, and calls `irlba()` exactly as
+   `RunPCA()` does (same `set.seed(42)`). PCs and pANN are bit-identical to the
+   Seurat path (hm-6k 6,806 / 6,806 cells, pbmc-ch 15,272 / 15,272, pbmc_small;
+   Seurat 3 and 5 objects), and so is the random number state afterwards, which
+   `paramSweep()` relies on. Other workflows (SCTransform, non-`vst` features)
+   fall back to Seurat; `options(doubletrs.lean = FALSE)` forces it.
 
-| Preview (14 GiB cap, 4 threads) | Cells | DoubletFinder | doubletrs 0.1.0 | doubletrs (this branch) |
-|---|---:|---|---|---|
-| hm-6k (real, 4,000 genes/cell) | 6,806 | 5.4 GiB | 5.0 GiB | 4.4 GiB |
-| resampled PBMC (332 genes/cell) | 50,000 | out of memory (tried to allocate 33.1 GiB) | out of memory | **8.9 GiB**, 53 s |
-| resampled PBMC (332 genes/cell) | 100,000 | not run | not run | out of memory (Seurat preprocessing alone: 8.5 GiB) |
+| Preview (14 GiB cap, 4 threads) | Cells | DoubletFinder | doubletrs 0.1.0 | after kNN fix | after lean PCA (this version) |
+|---|---:|---|---|---|---|
+| hm-6k (real, 4,000 genes/cell) | 6,806 | 5.4 GiB | 5.0 GiB | 4.4 GiB | – |
+| resampled PBMC (332 genes/cell) | 50,000 | out of memory (tried to allocate 33.1 GiB) | out of memory | 8.9 GiB | **5.3 GiB**, 44 s |
+| resampled PBMC (332 genes/cell) | 100,000 | not run | not run | out of memory | **10.3 GiB**, 104 s |
 
 DoubletFinder's refused allocation matches the model exactly: 8 bytes ×
-(50,000 / 0.75)² = 33.1 GiB.
+(50,000 / 0.75)² = 33.1 GiB. At 100k cells, 8.5 GiB of the 10.3 GiB is Seurat's
+own preprocessing of the real cells (load, `NormalizeData` … `RunPCA`), which
+any Seurat user pays before doublet detection starts; doublet detection adds
+about 1.8 GiB.
 
-**What this means for the claim.** "Datasets DoubletFinder cannot run in 16 GB
-(≈35k+ cells) run in 16 GB with doubletrs" looks solid. "100k+ cells on a 16 GB
-laptop" probably does not hold yet, even for shallow cells. The 1.3M-brain cells
-have about 6× more genes per cell, so expect the limit somewhere between 50k and
-100k cells. Measure it Saturday morning (step 3 of the schedule) before deciding
-what to claim. If you want 100k+, the next fix is a leaner merged-PCA path: only
-the original variable genes need normalising, scaling and PCA (`FindVariableFeatures`
-on the merged data is computed but never used). It must be re-checked for
-exactness against DoubletFinder before you rely on it.
+**What this means for the claim.** On shallow data, 100k cells now fit in
+16 GB with room to spare. The 1.3M-brain cells have about 6× more genes per
+cell, so Seurat's own share is larger: measure `brain-100k` and `brain-200k`
+first on Saturday (step 3 of the schedule) before deciding the headline.
 
 ## Datasets
 
@@ -218,15 +224,17 @@ CV bullet:
 > Built doubletrs (Rust + R/extendr, on CRAN), a reimplementation of the
 > DoubletFinder doublet detector that reproduces its scores exactly while cutting
 > peak memory from **Y** GB to **X** GB at **M** cells, running **N**-cell datasets
-> within a 16 GB memory cap; found and fixed a quadratic-memory bug through
-> per-stage memory profiling.
+> within a 16 GB memory cap; found and fixed a quadratic-memory bug and a
+> dense-copy bottleneck through per-stage memory profiling, keeping results
+> bit-identical.
 
 Substack outline: (1) the 64 GB problem, and why the distance matrix is
 8 × N² bytes; (2) how to measure memory honestly (cgroup cap, swap off, kernel
 high-water mark, refusing unverified runs); (3) the bug the benchmark found in
-my own code (`truncate` + in-place `collect`); (4) results: the memory figure
-and the timeline figure, the table; (5) exactness, as identical pANN; (6) the
-remaining wall: Seurat itself, and what would remove it.
+my own code (`truncate` + in-place `collect`); (4) the second wall: Seurat's dense
+copies of the merged data, and the lean path that reproduces them bit for bit
+with a fraction of the memory; (5) results: the memory figure and the timeline
+figure, the table; (6) exactness, as identical pANN.
 
 ## Weekend schedule
 
@@ -236,10 +244,10 @@ Approximate times; Explorer queue waits are not included.
 
 | When | What | How long |
 |---|---|---|
-| 09:00 | Review and merge the kNN fix on this branch; build the Docker image; run `cases/smoke.tsv` (checks the image, cap and harness) | 45 min |
+| 09:00 | Pull `main` (kNN fix and lean PCA path); build the Docker image; run `cases/smoke.tsv` (checks the image, cap and harness) | 45 min |
 | 10:00 | Explorer: `git pull`, `build.sbatch`, then `prepare.sbatch` (4 GB download + subsampling) | 1–2 h, unattended |
 | 10:00 | Meanwhile on the laptop: `fetch_data.sh` (same downloads) | 1 h |
-| 11:30 | **Decision point.** Run `brain-50k` and `brain-100k` with doubletrs under the cap first (two lines of `capped.tsv` as their own cases file). This decides the claim. If 100k is out of memory, decide now: claim the largest size that fits, or spend the afternoon on the lean merged-PCA path. | 1 h |
+| 11:30 | **Decision point.** Run `brain-100k` and `brain-200k` with doubletrs under the cap first (two lines of `capped.tsv` as their own cases file). This decides the headline: the largest size that fits in 16 GiB, and how much of its memory is Seurat's own preprocessing. | 1 h |
 | 12:30 | Submit the full capped grid (46 runs) | 3–4 h, unattended |
 | 12:30 | Laptop: `cases/laptop.tsv` (the "on my laptop" demonstration) | 2–3 h, unattended |
 | 16:30 | Submit `reference.tsv` on a large-memory partition | 2–4 h, unattended |

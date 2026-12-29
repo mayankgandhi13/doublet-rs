@@ -58,7 +58,10 @@ doubletFinder <- function(seu, PCs, pN = 0.25, pK, nExp, reuse.pANN = NULL,
   }
 
   real.cells <- rownames(seu@meta.data)
-  data <- seurat_counts(seu)[, real.cells]
+  data <- seurat_counts(seu)
+  if (!identical(colnames(data), real.cells)) {
+    data <- data[, real.cells]
+  }
   n_real <- length(real.cells)
   n_doublets <- round(n_real / (1 - pN) - n_real)
   pcs <- merged_pcs(seu, with_doublets(data, n_doublets, threads), PCs, sct)
@@ -253,10 +256,150 @@ with_doublets <- function(data, n_doublets, threads) {
 }
 
 # Preprocesses merged real + artificial counts with the parameters used on
-# `seu`, as DoubletFinder does, and returns cells x PCs.
+# `seu`, as DoubletFinder does, and returns cells x PCs. Takes the lean path
+# (merged_pcs_lean()) whenever it gives the same result as Seurat's, which
+# covers the standard LogNormalize / vst / ScaleData / RunPCA workflow;
+# options(doubletrs.lean = FALSE) forces the full Seurat path.
 merged_pcs <- function(seu, data_wdoublets, PCs, sct) {
+  # Hand the merged matrix over in a box, so the lean path can free it
+  # midway; this frame would otherwise keep it alive to the end.
+  box <- new.env(parent = emptyenv())
+  box$counts <- data_wdoublets
+  rm(data_wdoublets)
+  if (!sct && isTRUE(getOption("doubletrs.lean", TRUE)) && lean_supported(seu, box$counts)) {
+    return(merged_pcs_lean(seu, box, PCs))
+  }
+  merged_pcs_seurat(seu, box$counts, PCs, sct)
+}
+
+# Seurat commands the merged preprocessing replays, with their recorded
+# parameters.
+merged_commands <- function(seu) {
+  cmd <- seu@commands
+  list(
+    normalize = cmd$NormalizeData.RNA, variable = cmd$FindVariableFeatures.RNA,
+    scale = cmd$ScaleData.RNA, pca = cmd$RunPCA.RNA
+  )
+}
+
+# The lean path reproduces Seurat exactly only for this workflow; anything
+# else goes through Seurat itself.
+lean_supported <- function(seu, counts) {
+  cmd <- merged_commands(seu)
+  if (any(vapply(cmd[c("normalize", "scale", "pca")], is.null, logical(1)))) return(FALSE)
+  arg <- function(command, name) command@params[[name]]
+  features_recorded <- length(arg(cmd$scale, "features")) > 0
+  identical(arg(cmd$normalize, "normalization.method"), "LogNormalize") &&
+    (features_recorded || (!is.null(cmd$variable) &&
+                             identical(arg(cmd$variable, "selection.method"), "vst"))) &&
+    identical(arg(cmd$scale, "model.use"), "linear") &&
+    !isTRUE(arg(cmd$pca, "rev.pca")) &&
+    inherits(counts, "dgCMatrix") &&
+    all(diff(counts@p) > 0) && # Seurat's sparse LogNormalize mishandles empty cells
+    requireNamespace("irlba", quietly = TRUE)
+}
+
+# The same PCs as merged_pcs_seurat(), with a fraction of the memory.
+#
+# Seurat's pipeline on the merged cells keeps every gene through
+# normalisation, then makes several dense copies of the scaled matrix
+# (ScaleData, PrepDR5's subsets and apply(), RunPCA's t()). But the PCs
+# depend only on:
+#   - the variable features (FindVariableFeatures "vst" reads raw counts),
+#   - each cell's total count over all genes (LogNormalize), and
+#   - those features' normalised values, scaled.
+# So this normalises only the variable features, with the all-gene totals,
+# scales them with Seurat's own ScaleData(), and runs irlba() exactly as
+# Seurat's RunPCA.default() does, including set.seed(42), so the random
+# number stream afterwards is the same as well.
+merged_pcs_lean <- function(seu, box, PCs) {
+  cmd <- merged_commands(seu)
+  counts <- box$counts
+  rm("counts", envir = box)
+
+  features <- cmd$scale$features
+  if (!length(features)) {
+    # As Seurat: ScaleData() and RunPCA() fall back to the merged object's
+    # variable features. Same call as merged_pcs_seurat().
+    m <- SeuratObject::CreateSeuratObject(counts = counts)
+    m <- find_variable_features(m, cmd$variable)
+    features <- SeuratObject::VariableFeatures(m)
+    rownames_m <- rownames(m)
+    rm(m)
+    # CreateSeuratObject() may rename features (e.g. "_" to "-"); its rows
+    # are in the same order as `counts`.
+    rows <- match(features, rownames_m)
+  } else {
+    rows <- match(features, rownames(counts))
+  }
+  rows <- rows[!is.na(rows)]
+
+  # Each cell's total over all genes, summed exactly as Seurat's
+  # .SparseNormalize() sums it.
+  p <- counts@p
+  totals <- vapply(seq_len(ncol(counts)), function(j) sum(counts@x[(p[j] + 1L):p[j + 1L]]), 0)
+  norm <- counts[rows, , drop = FALSE]
+  rm(counts, p)
+  invisible(gc(verbose = FALSE))
+
+  scale_factor <- cmd$normalize@params$scale.factor
+  norm@x <- log1p(norm@x / rep.int(totals, diff(norm@p)) * scale_factor)
+
+  scaled <- Seurat::ScaleData(norm,
+    features = rownames(norm),
+    model.use = cmd$scale$model.use,
+    do.scale = cmd$scale$do.scale,
+    do.center = cmd$scale$do.center,
+    scale.max = cmd$scale$scale.max,
+    block.size = cmd$scale$block.size,
+    min.cells.to.block = cmd$scale$min.cells.to.block, verbose = FALSE
+  )
+  rm(norm)
+
+  # As Seurat's PrepDR5(): drop features without variance.
+  has_var <- vapply(seq_len(nrow(scaled)), function(i) stats::var(scaled[i, ]) > 0, logical(1))
+  if (!any(has_var)) stop("None of the requested features have any variance", call. = FALSE)
+  if (!all(has_var)) scaled <- scaled[has_var, , drop = FALSE]
+
+  # As Seurat's RunPCA.default() (approx = TRUE, not rev.pca).
+  npcs <- min(length(PCs), nrow(scaled) - 1)
+  cells <- colnames(scaled)
+  a <- t(scaled)
+  rm(scaled)
+  invisible(gc(verbose = FALSE))
+  set.seed(42)
+  pca <- irlba::irlba(A = a, nv = npcs)
+  rm(a)
+  embeddings <- if (isTRUE(cmd$pca$weight.by.var %||% TRUE)) {
+    pca$u %*% diag(pca$d)
+  } else {
+    pca$u
+  }
+  dimnames(embeddings) <- list(cells, paste0("PC_", seq_len(npcs)))
+  embeddings[, PCs, drop = FALSE]
+}
+
+find_variable_features <- function(m, command) {
+  Seurat::FindVariableFeatures(m,
+    selection.method = command$selection.method,
+    loess.span = command$loess.span,
+    clip.max = command$clip.max,
+    mean.function = command$mean.function,
+    dispersion.function = command$dispersion.function,
+    num.bin = command$num.bin,
+    binning.method = command$binning.method,
+    nfeatures = command$nfeatures,
+    mean.cutoff = command$mean.cutoff,
+    dispersion.cutoff = command$dispersion.cutoff, verbose = FALSE
+  )
+}
+
+# DoubletFinder's merged preprocessing, run through Seurat as DoubletFinder
+# runs it.
+merged_pcs_seurat <- function(seu, data_wdoublets, PCs, sct) {
   cmd <- seu@commands
   m <- SeuratObject::CreateSeuratObject(counts = data_wdoublets)
+  rm(data_wdoublets)
   if (sct) {
     m <- Seurat::SCTransform(m, verbose = FALSE)
     m <- Seurat::RunPCA(m, npcs = length(PCs), verbose = FALSE)
@@ -266,18 +409,7 @@ merged_pcs <- function(seu, data_wdoublets, PCs, sct) {
       scale.factor = cmd$NormalizeData.RNA@params$scale.factor,
       margin = cmd$NormalizeData.RNA@params$margin, verbose = FALSE
     )
-    m <- Seurat::FindVariableFeatures(m,
-      selection.method = cmd$FindVariableFeatures.RNA$selection.method,
-      loess.span = cmd$FindVariableFeatures.RNA$loess.span,
-      clip.max = cmd$FindVariableFeatures.RNA$clip.max,
-      mean.function = cmd$FindVariableFeatures.RNA$mean.function,
-      dispersion.function = cmd$FindVariableFeatures.RNA$dispersion.function,
-      num.bin = cmd$FindVariableFeatures.RNA$num.bin,
-      binning.method = cmd$FindVariableFeatures.RNA$binning.method,
-      nfeatures = cmd$FindVariableFeatures.RNA$nfeatures,
-      mean.cutoff = cmd$FindVariableFeatures.RNA$mean.cutoff,
-      dispersion.cutoff = cmd$FindVariableFeatures.RNA$dispersion.cutoff, verbose = FALSE
-    )
+    m <- find_variable_features(m, cmd$FindVariableFeatures.RNA)
     m <- Seurat::ScaleData(m,
       features = cmd$ScaleData.RNA$features,
       model.use = cmd$ScaleData.RNA$model.use,
