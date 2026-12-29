@@ -94,23 +94,59 @@ fn validate(embedding: Embedding<'_>, n_real: usize, k: usize) -> Result<()> {
 /// Exact `k` nearest neighbours of point `i`, excluding itself. Ties break
 /// on index so results are deterministic.
 fn nearest(embedding: Embedding<'_>, i: usize, k: usize) -> Vec<usize> {
-    let query = embedding.row(i);
-    let mut dists: Vec<(f64, usize)> = (0..embedding.n_points())
-        .filter(|&j| j != i)
-        .map(|j| {
-            let d = query
+    let mut dists = distances_from(embedding, i);
+    let nn = k_smallest(&mut dists, k);
+    nn.sort_unstable_by(by_distance_then_index);
+    // A fresh k-sized vector: collecting from `dists` would reuse its
+    // allocation, keeping one n_points-long buffer alive per real cell.
+    nn.iter().map(|&(_, j)| j).collect::<Vec<usize>>()
+}
+
+/// pANN of every real cell with exact search, without storing neighbour
+/// lists: memory is one distance buffer per thread, not per cell.
+pub(crate) fn pann_exact(embedding: Embedding<'_>, n_real: usize, k: usize) -> Result<Vec<f64>> {
+    validate(embedding, n_real, k)?;
+    Ok((0..n_real)
+        .into_par_iter()
+        .map_init(Vec::new, |dists, i| {
+            fill_distances_from(embedding, i, dists);
+            let artificial = k_smallest(dists, k)
                 .iter()
-                .zip(embedding.row(j))
-                .map(|(a, b)| (a - b) * (a - b))
-                .sum::<f64>();
-            (d, j)
+                .filter(|&&(_, j)| j >= n_real)
+                .count();
+            artificial as f64 / k as f64
         })
-        .collect();
-    let cmp = |a: &(f64, usize), b: &(f64, usize)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
-    dists.select_nth_unstable_by(k - 1, cmp);
-    dists.truncate(k);
-    dists.sort_unstable_by(cmp);
-    dists.into_iter().map(|(_, j)| j).collect()
+        .collect())
+}
+
+/// Squared distance from point `i` to every other point, with its index.
+fn distances_from(embedding: Embedding<'_>, i: usize) -> Vec<(f64, usize)> {
+    let mut dists = Vec::with_capacity(embedding.n_points() - 1);
+    fill_distances_from(embedding, i, &mut dists);
+    dists
+}
+
+fn fill_distances_from(embedding: Embedding<'_>, i: usize, dists: &mut Vec<(f64, usize)>) {
+    let query = embedding.row(i);
+    dists.clear();
+    dists.extend((0..embedding.n_points()).filter(|&j| j != i).map(|j| {
+        let d = query
+            .iter()
+            .zip(embedding.row(j))
+            .map(|(a, b)| (a - b) * (a - b))
+            .sum::<f64>();
+        (d, j)
+    }));
+}
+
+/// The `k` smallest entries (as a set, unordered), moved to the front.
+fn k_smallest(dists: &mut [(f64, usize)], k: usize) -> &mut [(f64, usize)] {
+    dists.select_nth_unstable_by(k - 1, by_distance_then_index);
+    &mut dists[..k]
+}
+
+fn by_distance_then_index(a: &(f64, usize), b: &(f64, usize)) -> std::cmp::Ordering {
+    a.0.total_cmp(&b.0).then(a.1.cmp(&b.1))
 }
 
 #[cfg(feature = "hnsw")]
@@ -230,6 +266,22 @@ mod tests {
         assert!(find_neighbors(emb, 3, 3, KnnMethod::Exact).is_err());
         assert!(pann_sweep(emb, 3, &[1, 0]).is_err());
         assert!(pann_sweep(emb, 3, &[3]).is_err());
+    }
+
+    #[test]
+    fn pann_exact_matches_stored_neighbours() {
+        let data = random_points(400, 5, 7);
+        let emb = Embedding::new(&data, 400, 5).unwrap();
+        for k in [1, 2, 17, 150, 399] {
+            let nn = find_neighbors(emb, 300, k, KnnMethod::Exact).unwrap();
+            assert!(nn
+                .iter()
+                .all(|cell| cell.len() == k && cell.capacity() == k));
+            assert_eq!(
+                pann_exact(emb, 300, k).unwrap(),
+                crate::compute_pann(&nn, 300, k)
+            );
+        }
     }
 
     #[test]

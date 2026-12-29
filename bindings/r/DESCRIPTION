@@ -1,6 +1,6 @@
 Package: doubletrs
 Title: Memory-Efficient Doublet Detection for Single-Cell RNA Sequencing
-Version: 0.1.0
+Version: 0.1.0.9000
 Authors@R: c(
     person("Mayank", "Gandhi", email = "135.mayankgandhi@gmail.com",
       role = c("aut", "cre", "cph")),

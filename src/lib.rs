@@ -66,8 +66,16 @@ pub fn pann_from_embedding(
     k: usize,
     method: KnnMethod,
 ) -> Result<Vec<f64>> {
-    let neighbors = find_neighbors(embedding, n_real, k, method)?;
-    Ok(compute_pann(&neighbors, n_real, k))
+    match method {
+        // Exact search counts artificial neighbours as it goes, so memory
+        // does not grow with n_real x k.
+        KnnMethod::Exact => knn::pann_exact(embedding, n_real, k),
+        #[allow(unreachable_patterns)]
+        _ => {
+            let neighbors = find_neighbors(embedding, n_real, k, method)?;
+            Ok(compute_pann(&neighbors, n_real, k))
+        }
+    }
 }
 
 /// Runs `f` on a thread pool of `threads` workers, so callers (and CRAN
