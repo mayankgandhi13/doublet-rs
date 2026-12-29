@@ -27,7 +27,6 @@ Imports:
     parallel,
     stats
 Suggests:
-    irlba,
     knitr,
     rmarkdown,
     Seurat (>= 5.0.0),

@@ -67,8 +67,7 @@ seurat5 <- function(selection.method = "vst") {
 }
 
 test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
-  skip_if_not_installed("irlba")
-  skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is for Seurat 5.0 to 5.5")
+  skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is checked for Seurat 5 and 6")
   # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged
   # variable features used).
   for (s in list(seu, seurat5())) {
@@ -79,16 +78,30 @@ test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   }
 })
 
-test_that("cell_totals() sums each cell as Seurat's LogNormalize does", {
-  counts <- doubletrs:::seurat_counts(seu)
-  counts@x <- counts@x * 1.1 # non-integer counts, where summation order shows
-  expected <- vapply(seq_len(ncol(counts)), function(j) sum(counts[, j]), 0)
-  expect_identical(doubletrs:::cell_totals(counts, block = 7L), expected)
+test_that("the lean steps match Seurat's on the merged object, block by block", {
+  skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is checked for Seurat 5 and 6")
+  s <- seurat5()
+  set.seed(5)
+  merged <- doubletrs:::with_doublets(doubletrs:::seurat_counts(s), 30L, 2L)
+  cmd <- doubletrs:::merged_commands(s)
+  m <- SeuratObject::CreateSeuratObject(merged)
+  m <- Seurat::NormalizeData(m, verbose = FALSE)
+  m <- doubletrs:::find_variable_features(m, cmd$variable)
+  m <- Seurat::ScaleData(m, verbose = FALSE)
+  features <- SeuratObject::VariableFeatures(m)
+
+  rows <- doubletrs:::variable_rows(merged, cmd$variable)
+  expect_identical(rownames(merged)[rows], features)
+  # Small blocks, so block edges are exercised.
+  norm <- doubletrs:::normalise_rows(merged, rows, cmd$normalize, block = 7L)
+  expect_identical(norm, SeuratObject::LayerData(m, "data")[features, ])
+  scaled <- doubletrs:::scale_rows(norm, cmd$scale, block = 3L)
+  expect_identical(scaled, SeuratObject::LayerData(m, "scale.data")[features, ])
 })
 
 test_that("vst_rows() picks Seurat's variable features, in rank order", {
-  skip_if_not(doubletrs:::lean_seurat_version() && doubletrs:::lean_vst_supported(),
-              "the lean path is for Seurat 5.0 to 5.5")
+  skip_if(doubletrs:::seurat_5_6(), "vst_rows() is for Seurat before 5.6")
+  skip_if_not(doubletrs:::vst_rows_supported())
   counts <- doubletrs:::seurat_counts(seu)
   for (args in list(list(), list(loess.span = 0.5, nfeatures = 30, clip.max = 4))) {
     s <- SeuratObject::CreateSeuratObject(counts)

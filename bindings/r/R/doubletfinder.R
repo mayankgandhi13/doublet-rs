@@ -296,138 +296,189 @@ lean_supported <- function(seu, counts) {
   if (any(vapply(cmd[c("normalize", "scale", "pca")], is.null, logical(1)))) return(FALSE)
   arg <- function(command, name) command@params[[name]]
   features_recorded <- length(arg(cmd$scale, "features")) > 0
-  identical(arg(cmd$normalize, "normalization.method"), "LogNormalize") &&
-    (features_recorded || (!is.null(cmd$variable) &&
-                             identical(arg(cmd$variable, "selection.method"), "vst"))) &&
+  vst <- !is.null(cmd$variable) && identical(arg(cmd$variable, "selection.method"), "vst")
+  lean_seurat_version() &&
+    # The merged object DoubletFinder builds gets a v5 assay, whose methods
+    # the lean path calls; v3 assays normalise and select features otherwise.
+    identical(getOption("Seurat.object.assay.version", "v5"), "v5") &&
+    identical(arg(cmd$normalize, "normalization.method"), "LogNormalize") &&
+    (features_recorded || (vst && (seurat_5_6() || vst_rows_supported()))) &&
     identical(arg(cmd$scale, "model.use"), "linear") &&
     !isTRUE(arg(cmd$pca, "rev.pca")) &&
     inherits(counts, "dgCMatrix") &&
-    all(diff(counts@p) > 0) && # Seurat's sparse LogNormalize mishandles empty cells
-    lean_seurat_version() &&
-    requireNamespace("irlba", quietly = TRUE)
+    all(diff(counts@p) > 0) # Seurat 5's sparse LogNormalize mishandles empty cells
 }
 
-# The lean path reproduces the Seurat 5 code (5.0 to 5.5) step by step. Seurat
-# 5.6 rewrote these steps (threaded C++ normalisation, scaling and VST, and a
-# Gram-matrix PCA in place of irlba()), using much less memory itself, so
-# other versions go through Seurat.
+# Seurat versions the lean path has been checked against, step by step: 5.x
+# and 6.x. The tests compare it with the Seurat path, so a release that
+# changes these steps shows up there.
 lean_seurat_version <- function() {
   version <- utils::packageVersion("Seurat")
-  version >= "5.0.0" && version < "5.6.0"
+  version >= "5.0.0" && version < "7.0.0"
 }
+
+# Seurat 5.6 rewrote normalisation, scaling and variable features in C++ and
+# replaced irlba() in RunPCA() with a Gram-matrix PCA.
+seurat_5_6 <- function() utils::packageVersion("Seurat") >= "5.6.0"
 
 # The same PCs as merged_pcs_seurat(), with a fraction of the memory.
 #
-# Seurat's pipeline on the merged cells keeps every gene through
-# normalisation, then makes several dense copies of the scaled matrix
-# (ScaleData, PrepDR5's subsets and apply(), RunPCA's t()). But the PCs
-# depend only on:
-#   - the variable features (FindVariableFeatures "vst" reads raw counts),
-#   - each cell's total count over all genes (LogNormalize), and
-#   - those features' normalised values, scaled.
-# So this normalises only the variable features, with the all-gene totals,
-# scales them with Seurat's own ScaleData(), and runs irlba() exactly as
-# Seurat's RunPCA.default() does, including set.seed(42), so the random
-# number stream afterwards is the same as well.
+# Seurat's pipeline on the merged cells builds a Seurat object of them (a
+# copy of the counts) and normalises every gene. But the PCs depend only on
+# the variable features (FindVariableFeatures "vst" reads raw counts) and
+# on those features' normalised values, scaled. So this
+#   - finds the variable features with Seurat's own code on the counts,
+#   - normalises blocks of cells with Seurat's NormalizeData() (each cell is
+#     normalised on its own) and keeps only the variable features,
+#   - scales blocks of features with Seurat's ScaleData() (each feature is
+#     scaled on its own), and
+#   - runs Seurat's RunPCA() on the result, as RunPCA() on the merged object
+#     does after PrepDR5(), so the random number stream afterwards is the same.
+# Each step calls the same Seurat method, with the same arguments, that the
+# Seurat path reaches, so results are identical on every Seurat version.
 merged_pcs_lean <- function(seu, box, PCs) {
   cmd <- merged_commands(seu)
   counts <- box$counts
   rm("counts", envir = box)
 
   features <- cmd$scale$features
-  if (length(features)) {
-    rows <- match(features, rownames(counts))
-  } else if (lean_vst_supported()) {
+  rows <- if (length(features)) {
+    match(features, rownames(counts))
+  } else {
     # As Seurat: ScaleData() and RunPCA() fall back to the merged object's
     # variable features.
-    rows <- vst_rows(counts, cmd$variable)
-  } else {
-    m <- SeuratObject::CreateSeuratObject(counts = counts)
-    m <- find_variable_features(m, cmd$variable)
-    features <- SeuratObject::VariableFeatures(m)
-    rownames_m <- rownames(m)
-    rm(m)
-    # CreateSeuratObject() may rename features (e.g. "_" to "-"); its rows
-    # are in the same order as `counts`.
-    rows <- match(features, rownames_m)
+    variable_rows(counts, cmd$variable)
   }
   rows <- rows[!is.na(rows)]
 
-  totals <- cell_totals(counts)
-  norm <- counts[rows, , drop = FALSE]
+  norm <- normalise_rows(counts, rows, cmd$normalize)
   rm(counts)
   invisible(gc(verbose = FALSE))
-
-  scale_factor <- cmd$normalize@params$scale.factor
-  norm@x <- log1p(norm@x / rep.int(totals, diff(norm@p)) * scale_factor)
-
-  scaled <- Seurat::ScaleData(norm,
-    features = rownames(norm),
-    model.use = cmd$scale$model.use,
-    do.scale = cmd$scale$do.scale,
-    do.center = cmd$scale$do.center,
-    scale.max = cmd$scale$scale.max,
-    block.size = cmd$scale$block.size,
-    min.cells.to.block = cmd$scale$min.cells.to.block, verbose = FALSE
-  )
+  scaled <- scale_rows(norm, cmd$scale)
   rm(norm)
   invisible(gc(verbose = FALSE))
 
-  # As Seurat's PrepDR5(): drop features without variance.
-  has_var <- vapply(seq_len(nrow(scaled)), function(i) stats::var(scaled[i, ]) > 0, logical(1))
+  # As PrepDR5(): drop features without variance.
+  has_var <- feature_variance(scaled) > 0
   if (!any(has_var)) stop("None of the requested features have any variance", call. = FALSE)
   if (!all(has_var)) scaled <- scaled[has_var, , drop = FALSE]
 
-  # As Seurat's RunPCA.default() (approx = TRUE, not rev.pca).
-  npcs <- min(length(PCs), nrow(scaled) - 1)
-  cells <- colnames(scaled)
-  a <- t(scaled)
+  # As RunPCA.StdAssay() calls it (approx, seed.use = 42).
+  pca <- Seurat::RunPCA(scaled,
+    assay = "RNA",
+    npcs = length(PCs),
+    rev.pca = FALSE,
+    weight.by.var = cmd$pca$weight.by.var %||% TRUE,
+    verbose = FALSE
+  )
   rm(scaled)
-  invisible(gc(verbose = FALSE))
-  set.seed(42)
-  pca <- irlba::irlba(A = a, nv = npcs)
-  rm(a)
-  embeddings <- if (isTRUE(cmd$pca$weight.by.var %||% TRUE)) {
-    pca$u %*% diag(pca$d)
-  } else {
-    pca$u
-  }
-  dimnames(embeddings) <- list(cells, paste0("PC_", seq_len(npcs)))
-  embeddings[, PCs, drop = FALSE]
+  SeuratObject::Embeddings(pca)[, PCs, drop = FALSE]
 }
-
-# Each cell's total over all genes, summed with sum() exactly as Seurat's
-# .SparseNormalize() sums it. In blocks of cells, collecting the garbage of
-# each: R would otherwise let the cells' temporary vectors pile up to
-# gigabytes, which the C allocator then keeps.
-cell_totals <- function(counts, block = 1000L) {
-  p <- counts@p
-  x <- counts@x
-  n <- ncol(counts)
-  totals <- numeric(n)
-  for (start in seq.int(1L, n, by = block)) {
-    js <- start:min(n, start + block - 1L)
-    totals[js] <- vapply(js, function(j) sum(x[(p[j] + 1L):p[j + 1L]]), 0)
-    invisible(gc(verbose = FALSE, full = FALSE))
-  }
-  totals
-}
-
-# vst_rows() reproduces FindVariableFeatures() on a new Seurat object, whose
-# RNA assay is a v5 Assay5 unless the user asked Seurat for v3 assays.
-lean_vst_supported <- function() {
-  ns <- asNamespace("Seurat")
-  identical(getOption("Seurat.object.assay.version", "v5"), "v5") &&
-    all(vapply(c("FindVariableFeatures.StdAssay", "SparseRowVar2", "SparseRowVarStd"),
-               exists, logical(1), envir = ns, inherits = FALSE))
-}
-
-# Seurat's internal function `name`; lean_vst_supported() checks they exist.
-seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inherits = FALSE)
 
 # The merged object's "vst" variable features, as row indices of `counts` in
-# rank order, without a Seurat object (which copies the counts) and without
-# transposing all of them at once.
+# rank order. Seurat 5.6 and later compute them straight from the sparse
+# counts, so call FindVariableFeatures.StdAssay()'s code on them; earlier
+# versions transpose all the counts, so use vst_rows().
+variable_rows <- function(counts, command) {
+  if (!seurat_5_6()) return(vst_rows(counts, command))
+  # As FindVariableFeatures.StdAssay() for selection.method "vst": the
+  # arguments FindVariableFeatures.Seurat() passes it, with its own span and
+  # clip, to the method it picks for the counts layer.
+  defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
+  hvf_function <- if (inherits(counts, "V3Matrix")) {
+    seurat_internal("FindVariableFeatures.default")
+  } else {
+    Seurat::FindVariableFeatures
+  }
+  info <- hvf_function(
+    object = counts,
+    method = seurat_internal("VST"),
+    nfeatures = command$nfeatures,
+    span = eval(defaults$span),
+    clip = eval(defaults$clip),
+    verbose = FALSE,
+    loess.span = command$loess.span,
+    clip.max = command$clip.max,
+    mean.function = command$mean.function,
+    dispersion.function = command$dispersion.function,
+    num.bin = command$num.bin,
+    binning.method = command$binning.method,
+    mean.cutoff = command$mean.cutoff,
+    dispersion.cutoff = command$dispersion.cutoff
+  )
+  # As VariableFeatures(): variable features by rank.
+  rows <- which(info$variable)
+  utils::head(rows[order(info$rank[rows])], command$nfeatures)
+}
+
+# The normalised values of rows `rows` of `counts`, as NormalizeData() gives
+# them for the merged object: Seurat's own NormalizeData(), on blocks of
+# cells, keeping only those rows.
+normalise_rows <- function(counts, rows, command, block = 2000L) {
+  norm <- counts[rows, , drop = FALSE]
+  p <- norm@p
+  x <- numeric(length(norm@x))
+  n <- ncol(counts)
+  for (start in seq.int(1L, n, by = block)) {
+    js <- start:min(n, start + block - 1L)
+    # As NormalizeData.StdAssay() calls it on the counts layer.
+    part <- Seurat::NormalizeData(counts[, js, drop = FALSE],
+      normalization.method = command$normalization.method,
+      scale.factor = command$scale.factor,
+      margin = command$margin, verbose = FALSE
+    )
+    part <- part[rows, , drop = FALSE]
+    from <- p[js[1L]]
+    to <- p[js[length(js)] + 1L]
+    if (length(part@x) != to - from) stop("normalised block does not match the counts", call. = FALSE)
+    if (to > from) x[(from + 1L):to] <- part@x
+    rm(part)
+    invisible(gc(verbose = FALSE, full = FALSE))
+  }
+  norm@x <- x
+  norm
+}
+
+# Seurat's ScaleData() of every row of `norm`, as ScaleData.StdAssay() calls
+# it, on blocks of features so only one block's working copies exist at a
+# time.
+scale_rows <- function(norm, command, block = 250L) {
+  features <- rownames(norm)
+  scaled <- matrix(0, nrow(norm), ncol(norm), dimnames = list(features, colnames(norm)))
+  for (start in seq.int(1L, length(features), by = block)) {
+    b <- start:min(length(features), start + block - 1L)
+    scaled[b, ] <- Seurat::ScaleData(norm[b, , drop = FALSE],
+      features = features[b],
+      model.use = command$model.use,
+      do.scale = command$do.scale,
+      do.center = command$do.center,
+      scale.max = command$scale.max,
+      block.size = command$block.size,
+      min.cells.to.block = command$min.cells.to.block, verbose = FALSE
+    )
+    invisible(gc(verbose = FALSE, full = FALSE))
+  }
+  scaled
+}
+
+# Each feature's variance, as PrepDR5() computes it to drop features without
+# any: Seurat's C++ RowVar() from 5.6, apply(var) before.
+feature_variance <- function(scaled) {
+  if (seurat_5_6()) return(seurat_internal("RowVar")(scaled))
+  vapply(seq_len(nrow(scaled)), function(i) stats::var(scaled[i, ]), 0)
+}
+
+# vst_rows() needs Seurat 5's C++ row variances.
+vst_rows_supported <- function() {
+  all(vapply(c("FindVariableFeatures.StdAssay", "SparseRowVar2", "SparseRowVarStd"),
+             exists, logical(1), envir = asNamespace("Seurat"), inherits = FALSE))
+}
+
+# Seurat's internal function `name`.
+seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inherits = FALSE)
+
+# The merged object's "vst" variable features in Seurat before 5.6, as row
+# indices of `counts` in rank order, without transposing all the counts.
 #
 # This is Seurat's VST.dgCMatrix(), as FindVariableFeatures.StdAssay() calls
 # it: the span and clip that reach it are StdAssay's own `span` and `clip`
