@@ -66,17 +66,17 @@ thinned): treat the numbers below as a preview, not results.
 | resampled PBMC (332 genes/cell) | 50,000 | out of memory (tried to allocate 33.1 GiB) | 5.3 GiB | – |
 | resampled PBMC (332 genes/cell) | 100,000 | not run | 10.2 GiB | **6.1 GiB** |
 | deep resample (2,300 genes/cell) | 50,000 | not run | 10.0 GiB | **6.4 GiB** |
-| deep resample (2,300 genes/cell) | 100,000 | not run | Seurat's preprocessing out of memory (15 GiB cap) | **12.6 GiB** (preprocessing 11.6 GiB) |
+| deep resample (2,300 genes/cell) | 100,000 | not run | Seurat's preprocessing out of memory (15 GiB cap) | **12.0 GiB** (preprocessing 11.6 GiB) |
 
 DoubletFinder's refused allocation matches the model exactly: 8 bytes ×
 (50,000 / 0.75)² = 33.1 GiB; at 100k cells it would need 132 GiB for the
-distance matrix alone. With Seurat 6, 100k brain-depth cells take 4.2 minutes
+distance matrix alone. With Seurat 6, 100k brain-depth cells take 4.4 minutes
 end to end on 4 threads (doublet detection 2.8 minutes).
 
 **What this means for the claim.** With Seurat 6, 100k cells fit in 16 GB at
-both depths, including brain depth (12.6 GiB peak, under a 14 GiB cap). That
-is the headline to test on Saturday with the real `brain-100k`; also run
-`brain-200k` to find where it stops. Quote the Seurat version with every
+both depths, including brain depth (12.0 GiB peak, under a 14 GiB cap), and
+brain depth fits up to about 110k under 14 GiB (see "Where it stops" below).
+That is the headline to test on Saturday with the real `brain-100k`. Quote the Seurat version with every
 number: with Seurat 5.5, brain-depth 100k does not fit, because of Seurat's
 own preprocessing.
 
@@ -87,25 +87,33 @@ run's peak memory per stage. "Seurat preprocessing" is the shared stage
 (`CreateSeuratObject` … `RunPCA` on the real cells); "detection" is the
 `doubletFinder()` call.
 
-| Cells | Nonzeros | Cap | Seurat preprocessing peak | Detection | Result |
+| Cells | Nonzeros | Cap | Seurat preprocessing peak | Detection peak | Result |
 |---:|---:|---|---|---|---|
 | 50,000 | 115M | 14 GiB | 6.4 GiB | 6.4 GiB | ok |
-| 100,000 | 230M | 14 GiB | 11.6 GiB | 12.6 GiB | **ok**, 4.0 min |
-| 110,000 | 253M | 14 GiB | 12.8 GiB | killed | detection out of memory |
+| 100,000 | 230M | 14 GiB | 11.6 GiB | 12.0 GiB | **ok**, 4.4 min |
+| 110,000 | 253M | 14 GiB | 12.8 GiB | 13.2 GiB | **ok**, 4.8 min |
 | 120,000 | 275M | 14 GiB | 13.9 GiB | killed | detection out of memory |
-| 125,000 | 287M | 15 GiB | 14.4 GiB | killed | detection out of memory |
+| 120,000 | 275M | 15 GiB | 13.9 GiB | 14.3 GiB | ok, 5.1 min |
+| 125,000 | 287M | 15 GiB | 14.4 GiB | 14.9 GiB | ok, 5.3 min |
 | 150,000 | 345M | 14 GiB | killed | – | Seurat preprocessing out of memory |
 | 200,000 | 459M | 14 GiB | killed | – | Seurat preprocessing out of memory |
 
-Both stages grow linearly. Seurat's preprocessing peaks at about
-0.8 GiB + 0.11 GiB per 1,000 cells (23 GiB at 200k cells), and doublet detection at
-about 0.12 GiB per 1,000 cells, the user's Seurat object included. So under
-a 16 GiB cap detection would stop near 128k cells and Seurat's preprocessing
-near 137k. **200k brain-depth cells do not fit in 16 GB with any doublet
-tool: Seurat alone needs about 23 GiB.** DoubletFinder would need
+Detection includes the user's Seurat object, which is already 6.3 GiB at
+100k cells, so doublet detection itself adds about 5.7 GiB there. It writes
+the real and artificial cells straight into one merged matrix and normalises
+in place, so no step holds two copies of it.
+
+Both stages grow linearly, and at nearly the same rate. Seurat's
+preprocessing peaks at about 0.4 GiB + 0.112 GiB per 1,000 cells
+(23 GiB at 200k cells), and the whole run, detection included, at about
+0.3 GiB + 0.117 GiB per 1,000 cells. So under a 16 GiB cap the run would
+stop near 134k cells and Seurat's preprocessing near 139k.
+**200k brain-depth cells do not fit in 16 GB with any doublet tool:
+Seurat alone needs about 23 GiB.** DoubletFinder would need
 8 × (200,000 / 0.75)² bytes = 530 GiB for its distance matrix. A 16 GB
-laptop has less than 16 GiB free, so quote 100k as the size that fits, and
-the 16 GiB numbers as estimates (this host could not apply a 16 GiB cap).
+laptop has less than 16 GiB free, so quote 110k as the size that fits in
+14 GiB, and the 16 GiB numbers as estimates (this host could not apply a
+16 GiB cap).
 
 ## Datasets
 

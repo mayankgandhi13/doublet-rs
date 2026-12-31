@@ -19,10 +19,16 @@
 * `doubletFinder()` and `paramSweep()` no longer copy the counts:
   `LayerData()` copies the whole layer, so the counts matrix of a Seurat v5
   assay is now used directly when it holds every feature and cell.
+* `doubletFinder()` and `paramSweep()` build the merged real and artificial
+  counts in one step: the artificial cells are written straight into the
+  merged matrix, instead of being built, copied to R and bound to the real
+  cells. Normalisation of the merged cells also overwrites its values in
+  place.
 * Together: under a 14 GiB cap with Seurat 6.0.1, 100,000 cells at
   brain-like depth (2,300 genes per cell) went from out of memory to a
-  12.6 GiB peak for the whole run, most of it Seurat's own preprocessing of
-  the real cells. The lean path covers LogNormalize, `vst` variable
+  12.0 GiB peak for the whole run, most of it the user's Seurat object and
+  Seurat's own preprocessing of the real cells; 110,000 cells peak at
+  13.2 GiB. The lean path covers LogNormalize, `vst` variable
   features, linear `ScaleData()` and standard `RunPCA()`; other workflows
   (SCTransform, other normalisations, v3 assays) still go through Seurat, as
   does everything with `options(doubletrs.lean = FALSE)`.
