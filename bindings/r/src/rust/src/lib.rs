@@ -292,7 +292,8 @@ fn rs_merged_col_sums(
 /// @noRd
 #[extendr]
 fn rs_whole_counts(x: &[f64]) -> bool {
-    x.iter().all(|&v| (0.0..=2_147_483_648.0).contains(&v) && v.fract() == 0.0)
+    x.iter()
+        .all(|&v| (0.0..=2_147_483_648.0).contains(&v) && v.fract() == 0.0)
 }
 
 // See corresponding C code in `entrypoint.c`.

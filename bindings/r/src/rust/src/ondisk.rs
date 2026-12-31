@@ -57,7 +57,10 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result
     while !buf.is_empty() {
         let n = file.seek_read(buf, offset)?;
         if n == 0 {
-            return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "file too short"));
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "file too short",
+            ));
         }
         buf = &mut buf[n..];
         offset += n as u64;
@@ -67,13 +70,18 @@ fn read_exact_at(file: &File, mut buf: &mut [u8], mut offset: u64) -> io::Result
 
 fn as_bytes(values: &[f64]) -> &[u8] {
     // f64 has no padding and every byte pattern is a valid u8.
-    unsafe { std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values)) }
+    unsafe {
+        std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
+    }
 }
 
 fn as_bytes_mut(values: &mut [f64]) -> &mut [u8] {
     // Every byte pattern is a valid f64.
     unsafe {
-        std::slice::from_raw_parts_mut(values.as_mut_ptr().cast::<u8>(), std::mem::size_of_val(values))
+        std::slice::from_raw_parts_mut(
+            values.as_mut_ptr().cast::<u8>(),
+            std::mem::size_of_val(values),
+        )
     }
 }
 
@@ -98,16 +106,27 @@ impl Drop for RowWriter {
 impl RowWriter {
     fn create(path: PathBuf, ncol: usize) -> Result<Self> {
         let file = File::create(&path).map_err(|e| io_fail("cannot create", &path, e))?;
-        Ok(RowWriter { file: Some(BufWriter::with_capacity(1 << 20, file)), path, ncol, nrow: 0, row: vec![0.0; ncol] })
+        Ok(RowWriter {
+            file: Some(BufWriter::with_capacity(1 << 20, file)),
+            path,
+            ncol,
+            nrow: 0,
+            row: vec![0.0; ncol],
+        })
     }
 
     /// Appends the rows `r` of the column-major `block` (`nrow` x ncol)
     /// for which `keep[r]` is true.
     fn append(&mut self, block: &[f64], nrow: usize, keep: &[bool]) -> Result<()> {
         if block.len() != nrow * self.ncol || keep.len() != nrow {
-            return Err(Error::Other("block does not match the matrix being written".into()));
+            return Err(Error::Other(
+                "block does not match the matrix being written".into(),
+            ));
         }
-        let file = self.file.as_mut().ok_or_else(|| Error::Other("matrix already finished".into()))?;
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| Error::Other("matrix already finished".into()))?;
         let fail = |e| io_fail("cannot write", &self.path, e);
         for r in (0..nrow).filter(|&r| keep[r]) {
             for (j, v) in self.row.iter_mut().enumerate() {
@@ -123,11 +142,17 @@ impl RowWriter {
     /// Writes the matrix in column-major order to `path`, a block of
     /// columns at a time, and removes the row file.
     fn finish(&mut self, path: &Path) -> Result<()> {
-        let rows_file = self.file.take().ok_or_else(|| Error::Other("matrix already finished".into()))?;
-        let rows_file = rows_file.into_inner().map_err(|e| io_fail("cannot write", &self.path, e.into_error()))?;
+        let rows_file = self
+            .file
+            .take()
+            .ok_or_else(|| Error::Other("matrix already finished".into()))?;
+        let rows_file = rows_file
+            .into_inner()
+            .map_err(|e| io_fail("cannot write", &self.path, e.into_error()))?;
         settle(&rows_file).map_err(|e| io_fail("cannot write", &self.path, e))?;
         drop(rows_file);
-        let rows_file = File::open(&self.path).map_err(|e| io_fail("cannot read", &self.path, e))?;
+        let rows_file =
+            File::open(&self.path).map_err(|e| io_fail("cannot read", &self.path, e))?;
 
         let (nrow, ncol) = (self.nrow, self.ncol);
         let out = File::create(path).map_err(|e| io_fail("cannot create", path, e))?;
@@ -142,15 +167,20 @@ impl RowWriter {
             let w = width.min(ncol - start);
             for r in 0..nrow {
                 let offset = ((r * ncol + start) * 8) as u64;
-                read_exact_at(&rows_file, as_bytes_mut(&mut rows[r * w..(r + 1) * w]), offset)
-                    .map_err(|e| io_fail("cannot read", &self.path, e))?;
+                read_exact_at(
+                    &rows_file,
+                    as_bytes_mut(&mut rows[r * w..(r + 1) * w]),
+                    offset,
+                )
+                .map_err(|e| io_fail("cannot read", &self.path, e))?;
             }
             for j in 0..w {
                 for r in 0..nrow {
                     cols[j * nrow + r] = rows[r * w + j];
                 }
             }
-            out.write_all(as_bytes(&cols[..nrow * w])).map_err(|e| io_fail("cannot write", path, e))?;
+            out.write_all(as_bytes(&cols[..nrow * w]))
+                .map_err(|e| io_fail("cannot write", path, e))?;
             out.flush().map_err(|e| io_fail("cannot write", path, e))?;
             settle(out.get_ref()).map_err(|e| io_fail("cannot write", path, e))?;
             start += w;
@@ -183,7 +213,12 @@ pub struct MappedReals(Arc<MappedFile>);
 
 impl fmt::Debug for MappedReals {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "doubletrs file-backed doubles: {} values in {}", self.0.len, self.0.path.display())
+        write!(
+            f,
+            "doubletrs file-backed doubles: {} values in {}",
+            self.0.len,
+            self.0.path.display()
+        )
     }
 }
 
@@ -240,7 +275,8 @@ impl AltRealImpl for MappedReals {
 fn mapped_class() -> Robj {
     static CLASS: OnceLock<usize> = OnceLock::new();
     let sexp = *CLASS.get_or_init(|| {
-        let class = Altrep::make_altreal_class::<MappedReals>("doubletrs_file_doubles", "doubletrs");
+        let class =
+            Altrep::make_altreal_class::<MappedReals>("doubletrs_file_doubles", "doubletrs");
         unsafe { class.get() as usize }
     });
     unsafe { Robj::from_sexp(sexp as SEXP) }
@@ -249,17 +285,29 @@ fn mapped_class() -> Robj {
 /// Starts a matrix of `ncol` columns whose rows are written to `path`.
 #[extendr]
 fn rs_disk_writer(path: &str, ncol: i32) -> Result<ExternalPtr<RowWriter>> {
-    let ncol = usize::try_from(ncol).map_err(|_| Error::Other("`ncol` must be non-negative".into()))?;
-    Ok(ExternalPtr::new(RowWriter::create(PathBuf::from(path), ncol)?))
+    let ncol =
+        usize::try_from(ncol).map_err(|_| Error::Other("`ncol` must be non-negative".into()))?;
+    Ok(ExternalPtr::new(RowWriter::create(
+        PathBuf::from(path),
+        ncol,
+    )?))
 }
 
 /// Appends the rows of the numeric matrix `block` (rows x ncol) that
 /// `keep` marks.
 #[extendr]
-fn rs_disk_write_rows(mut writer: ExternalPtr<RowWriter>, block: RMatrix<f64>, keep: Logicals) -> Result<()> {
+fn rs_disk_write_rows(
+    mut writer: ExternalPtr<RowWriter>,
+    block: RMatrix<f64>,
+    keep: Logicals,
+) -> Result<()> {
     let keep: Vec<bool> = keep.iter().map(|k| k.is_true()).collect();
     if block.ncols() != writer.ncol {
-        return Err(Error::Other(format!("block has {} columns, not {}", block.ncols(), writer.ncol)));
+        return Err(Error::Other(format!(
+            "block has {} columns, not {}",
+            block.ncols(),
+            writer.ncol
+        )));
     }
     let nrow = block.nrows();
     writer.append(block.data(), nrow, &keep)
@@ -269,21 +317,33 @@ fn rs_disk_write_rows(mut writer: ExternalPtr<RowWriter>, block: RMatrix<f64>, k
 /// `path`, with the given `dimnames` and `feature.var` attribute. The file is
 /// removed when R collects the matrix.
 #[extendr]
-fn rs_disk_matrix(mut writer: ExternalPtr<RowWriter>, path: &str, dimnames: Robj, feature_var: Robj) -> Result<Robj> {
+fn rs_disk_matrix(
+    mut writer: ExternalPtr<RowWriter>,
+    path: &str,
+    dimnames: Robj,
+    feature_var: Robj,
+) -> Result<Robj> {
     let path = PathBuf::from(path);
     writer.finish(&path)?;
     let (nrow, ncol) = (writer.nrow, writer.ncol);
     let len = nrow * ncol;
     let map = if len > 0 {
-        let file = OpenOptions::new().read(true).open(&path).map_err(|e| io_fail("cannot open", &path, e))?;
-        let map = unsafe { MmapOptions::new().len(len * 8).map_copy(&file) }.map_err(|e| io_fail("cannot map", &path, e))?;
+        let file = OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .map_err(|e| io_fail("cannot open", &path, e))?;
+        let map = unsafe { MmapOptions::new().len(len * 8).map_copy(&file) }
+            .map_err(|e| io_fail("cannot map", &path, e))?;
         Some(map)
     } else {
         None
     };
     let state = MappedReals(Arc::new(MappedFile { map, len, path }));
     let mut x: Robj = Altrep::from_state_and_class(state, mapped_class(), false).into_robj();
-    let dim = i32::try_from(ncol).ok().zip(i32::try_from(nrow).ok()).ok_or_else(|| Error::Other("matrix too large".into()))?;
+    let dim = i32::try_from(ncol)
+        .ok()
+        .zip(i32::try_from(nrow).ok())
+        .ok_or_else(|| Error::Other("matrix too large".into()))?;
     x.set_attrib("dim", [dim.1, dim.0])?;
     if !dimnames.is_null() {
         x.set_attrib("dimnames", dimnames)?;
