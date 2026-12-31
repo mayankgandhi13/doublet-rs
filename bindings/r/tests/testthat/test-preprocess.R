@@ -29,8 +29,9 @@ expect_same_object <- function(lean, std) {
 }
 
 test_that("lean_preprocess() gives Seurat's standard preprocessing exactly", {
-  # Small blocks of genes, so blocking is exercised.
-  old <- options(doubletrs.max_nnz = 500)
+  # Small blocks of genes, so blocking is exercised, and small groups of
+  # features to scale.
+  old <- options(doubletrs.max_nnz = 500, doubletrs.group_bytes = 3000)
   on.exit(options(old))
   for (nfeatures in c(100, 2000)) {
     std <- suppressWarnings(standard(counts, nfeatures, 10))

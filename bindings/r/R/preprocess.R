@@ -161,13 +161,13 @@ lean_variable_features <- function(threads) {
     a[[names(hvf.info)]] <- NULL
     a[[names(hvf.info)]] <- hvf.info
     SeuratObject::VariableFeatures(a) <- SeuratObject::VariableFeatures(a, nfeatures = args$nfeatures, method = key)
-    object[[assay]] <- a
+    set_assay(object, assay) <- a
     object
   }
 }
 
-# ScaleData.Seurat() of the variable features: ScaleData() on blocks of them
-# (scale_rows()), stored without the copies LayerData<- makes.
+# ScaleData.Seurat() of the variable features: ScaleData() on blocks of them,
+# stored without the copies LayerData<- makes.
 #
 # Seurat stores layers without dimnames (the assay keeps the names), but
 # RunPCA() needs them on the matrix it is given, and naming a matrix that the
@@ -184,17 +184,24 @@ lean_scale_data <- function(threads, state) {
     a <- object[[assay]]
     features <- args$features %||% SeuratObject::VariableFeatures(object = a)
     if (!length(features)) features <- SeuratObject::Features(x = a, layer = "data")
-    data <- methods::slot(a, "layers")[["data"]]
-    # data[features, ], named as LayerData(features = features) names it.
-    norm <- merged_block(
-      as_source(data, threads),
-      rows = match(features, SeuratObject::Features(x = a, layer = "data"))
-    )
-    rm(data)
-    norm@Dimnames <- list(features, SeuratObject::Cells(x = a, layer = "data"))
-    scaled <- scale_rows(norm, args)
-    rm(norm)
-    invisible(gc(verbose = FALSE))
+    # ScaleData() of data[features, ], as LayerData(features = features)
+    # gives it, in groups of features so that only one group of those
+    # sparse rows is in memory next to the dense scaled matrix.
+    src <- as_source(methods::slot(a, "layers")[["data"]], threads)
+    rows <- match(features, SeuratObject::Features(x = a, layer = "data"))
+    cells <- SeuratObject::Cells(x = a, layer = "data")
+    scaled <- matrix(0, length(features), length(cells), dimnames = list(features, cells))
+    for (g in feature_groups(src, rows, getOption("doubletrs.group_bytes", 2^28))) {
+      norm <- merged_block(src, rows = rows[g])
+      norm@Dimnames <- list(features[g], cells)
+      for (b in scale_blocks(norm)) {
+        scaled[g[b], ] <- scale_block(norm, b, args)
+        invisible(gc(verbose = FALSE))
+      }
+      rm(norm)
+      invisible(gc(verbose = FALSE))
+    }
+    rm(src)
     empty <- methods::new("dgCMatrix",
       i = integer(0), p = integer(ncol(scaled) + 1L), x = numeric(0),
       Dim = dim(scaled), Dimnames = dimnames(scaled)
@@ -203,9 +210,19 @@ lean_scale_data <- function(threads, state) {
     state$assay <- assay
     state$scaled <- scaled
     rm(scaled)
-    object[[assay]] <- a
+    set_assay(object, assay) <- a
     object
   }
+}
+
+# object[[assay]] <- value without the copy of the whole assay that
+# `[[<-` makes (6.5 GiB at 150,000 deep cells): store it as
+# NormalizeData.Seurat() does, dropping the assay's `calcN` flag as `[[<-`
+# does (the resulting objects are identical).
+`set_assay<-` <- function(object, assay, value) {
+  value@misc$calcN <- NULL
+  methods::slot(object, "assays")[[assay]] <- value
+  object
 }
 
 # RunPCA.Seurat(): RunPCA.StdAssay() on the scaled data as PrepDR5()
@@ -245,7 +262,7 @@ lean_pca <- function(state, keep.scale.data) {
       SeuratObject::LayerData(a, layer = "scale.data") <- NULL
     }
     rm(scaled)
-    object[[assay]] <- a
+    set_assay(object, assay) <- a
     object[[args$reduction.name]] <- pca
     object
   }

@@ -46,6 +46,15 @@ pN <- 0.25
 pK <- as.numeric(Sys.getenv("BENCH_PK", "0.09"))
 PCs <- 1:10
 expected_rate <- 0.075 # only sets how many cells are called; no effect on memory
+# How the shared preprocessing runs (the same object either way):
+#   seurat        Seurat's five standard calls (default)
+#   lean          doubletrs::lean_preprocess(), the same object with less memory
+#   lean-noscale  lean_preprocess(keep.scale.data = FALSE): neither doublet
+#                 tool uses the scaled data, so it is dropped after the PCA
+preprocess <- Sys.getenv("BENCH_PREPROCESS", "seurat")
+if (!preprocess %in% c("seurat", "lean", "lean-noscale")) {
+  stop("BENCH_PREPROCESS must be seurat, lean or lean-noscale", call. = FALSE)
+}
 
 dataset <- sub("\\.rds$", "", basename(path))
 run_id <- sprintf("%s__%s__seed%d", dataset, tool, seed)
@@ -71,6 +80,7 @@ row <- list(
   status = "running", stage = "start",
   cells = NA, genes = NA, nonzeros = NA, known_doublets = NA,
   artificial_doublets = NA, k = NA, pN = pN, pK = pK, n_pcs = length(PCs), nExp = NA,
+  preprocess = preprocess,
   seconds_load = NA, seconds_preprocess = NA, seconds_detect = NA, seconds_total = NA,
   peak_load_gib = NA, peak_preprocess_gib = NA, peak_detect_gib = NA, peak_total_gib = NA,
   rss_before_detect_gib = NA, stage_peaks_exact = can_reset,
@@ -131,16 +141,23 @@ row$known_doublets <- if (is.null(truth)) NA else sum(truth)
 # collect them between steps, as a script on a small machine would: at
 # 125,000 brain-depth cells this lowers the stage's peak from 14.4 to 12.2 GiB.
 stage("preprocess", {
-  seu <- CreateSeuratObject(counts)
-  rm(counts)
-  invisible(gc(full = TRUE))
-  seu <- NormalizeData(seu, verbose = FALSE)
-  invisible(gc(full = TRUE))
-  seu <- FindVariableFeatures(seu, verbose = FALSE)
-  invisible(gc(full = TRUE))
-  seu <- ScaleData(seu, verbose = FALSE)
-  invisible(gc(full = TRUE))
-  seu <- RunPCA(seu, npcs = 30, verbose = FALSE)
+  if (preprocess == "seurat") {
+    seu <- CreateSeuratObject(counts)
+    rm(counts)
+    invisible(gc(full = TRUE))
+    seu <- NormalizeData(seu, verbose = FALSE)
+    invisible(gc(full = TRUE))
+    seu <- FindVariableFeatures(seu, verbose = FALSE)
+    invisible(gc(full = TRUE))
+    seu <- ScaleData(seu, verbose = FALSE)
+    invisible(gc(full = TRUE))
+    seu <- RunPCA(seu, npcs = 30, verbose = FALSE)
+  } else {
+    seu <- doubletrs::lean_preprocess(counts,
+      npcs = 30, keep.scale.data = preprocess == "lean", threads = threads
+    )
+    rm(counts)
+  }
 })
 
 # ---- 3. Doublet detection: the only step that differs ----------------------

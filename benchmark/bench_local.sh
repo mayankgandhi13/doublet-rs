@@ -47,6 +47,7 @@ grep -v '^#' "$cases" | while IFS=$'\t' read -r dataset tool seed; do
     docker)
       docker run --rm --memory="$CAP" --memory-swap="$CAP" --cpus="$CPUS" \
         -e BENCH_REQUIRE_CAP_GIB="$cap_gib" -e BENCH_PK="${BENCH_PK:-0.09}" \
+        -e BENCH_PREPROCESS="${BENCH_PREPROCESS:-seurat}" \
         -v "$repo/benchmark:/bench:ro" -v "$DATA_DIR:/data:ro" -v "$OUT_DIR:/out" \
         "$IMAGE" bash /bench/run_case.sh "$tool" "/data/$dataset.rds" "$seed" "$CPUS" /out \
         < /dev/null
