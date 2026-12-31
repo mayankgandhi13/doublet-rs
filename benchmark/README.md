@@ -84,12 +84,15 @@ end to end on 4 threads (doublet detection 3.1 minutes). Rows other than
 deep 100k were measured with earlier versions of the lean path.
 
 **What this means for the claim.** With Seurat 6, 100k cells fit in 16 GB at
-both depths, including brain depth (9.9 GiB peak), and **150k brain-depth
-cells fit in 16 GB** (14.6 GiB = 15.6 GB peak, under a 15 GiB cap; see
-"Where it stops" below). That is the headline to test on Saturday with the
-real `brain-100k`. Quote the Seurat version with every
-number: with Seurat 5.5, brain-depth 100k does not fit, because of Seurat's
-own preprocessing.
+both depths, including brain depth (9.9 GiB peak with Seurat's own
+preprocessing), and 150k brain-depth cells fit (14.6 GiB = 15.6 GB peak,
+under a 15 GiB cap). With doubletrs' `lean_preprocess(keep.scale.data =
+FALSE)` in place of Seurat's five calls, **200k brain-depth cells fit in
+16 GB** (14.5 GiB peak under a 15 GiB cap; 150k cells now peak at 11.1 GiB).
+See "Where it stops" below. That is the headline to test on Saturday with the
+real `brain-100k` and `brain-200k`. Quote the Seurat version and the
+preprocessing with every number: with Seurat 5.5, brain-depth 100k does not
+fit with Seurat's own preprocessing.
 
 ### Where it stops (brain depth, Seurat 6.0.1, 4 threads)
 
@@ -116,17 +119,47 @@ merged matrix itself would be 6 GiB at 150k, but no step builds it whole.
 
 Both stages grow linearly. Seurat's preprocessing peaks at about
 0.4 GiB + 0.094 GiB per 1,000 cells, and detection at about
-0.6 GiB + 0.088 GiB per 1,000 cells. So **Seurat's own preprocessing, not
-doublet detection, sets the limit**: under a 16 GiB cap the run would stop
-near 165k cells (detection alone would reach about 175k). The preprocessing
-peak is inside `CreateSeuratObject()` and `RunPCA()`; the benchmark collects
-garbage between Seurat's steps, which lowers that stage's peak by about 2 GiB
-at 125k cells. **200k brain-depth cells do not fit in 16 GB with any doublet
-tool: Seurat's preprocessing alone needs about 19 GiB.** DoubletFinder would
-need 8 × (200,000 / 0.75)² bytes = 530 GiB for its distance matrix. A 16 GB
-laptop has less than 16 GiB free, so quote 125k as the size that fits in
-14 GiB and 150k as the size that fits in 15 GiB (16 GB); this host could
-not apply a 16 GiB cap.
+0.6 GiB + 0.088 GiB per 1,000 cells. So with Seurat's own preprocessing,
+**Seurat, not doublet detection, sets the limit**: under a 16 GiB cap the
+run would stop near 165k cells. The preprocessing peak is inside
+`CreateSeuratObject()` and `RunPCA()`; the benchmark collects garbage
+between Seurat's steps, which lowers that stage's peak by about 2 GiB at
+125k cells. At 200k cells Seurat's preprocessing alone would need about
+19 GiB. DoubletFinder would need 8 × (200,000 / 0.75)² bytes = 530 GiB for
+its distance matrix.
+
+### With lean preprocessing (`BENCH_PREPROCESS=lean-noscale`)
+
+`doubletrs::lean_preprocess(counts, npcs = 30, keep.scale.data = FALSE)`
+gives the same Seurat object as the five Seurat calls (layers, metadata,
+variable features, PCA, recorded commands; checked on hm-6k and pbmc-ch with
+Seurat 6.0.1, and pANN identical). It stores each step's result without
+Seurat's copies, and drops `scale.data` after the PCA (2.2 GiB at 150k
+cells; doublet detection does not use it). Same data and settings as above:
+
+| Cells | Nonzeros | Cap | Preprocessing peak | Object before detection | Detection peak | Result |
+|---:|---:|---|---|---|---|---|
+| 100,000 | 230M | 14 GiB | 6.8 GiB | 4.8 GiB | 7.8 GiB | **ok**, 4.0 min |
+| 125,000 | 287M | 14 GiB | 8.4 GiB | 5.9 GiB | 9.5 GiB | **ok**, 7.0 min |
+| 150,000 | 345M | 14 GiB | 10.0 GiB | 7.0 GiB | 11.1 GiB | **ok**, 9.2 min |
+| 200,000 | 459M | 15 GiB | 13.2 GiB | 9.1 GiB | 14.5 GiB | **ok**, 13.0 min |
+
+Now detection sets the peak, at about 1.2 GiB + 0.067 GiB per 1,000 cells:
+under a 16 GiB cap the run would stop near 220k cells. At 200k, detection
+holds the user's object (9.1 GiB: counts and normalised data), the scaled
+matrix of the 2,000 variable features for 266,667 real and artificial cells
+(4 GiB, which `RunPCA()` needs whole), and `RunPCA()`'s working memory
+(about 1.3 GiB on this host). With the default `options(Seurat.nthreads = 1)`,
+Seurat 6's Gram-matrix PCA takes a third of the scaled matrix again; with
+4 threads it took a fifteenth, and ran nearly 3× faster, in a test on a 1 GiB matrix.
+The PCs then differ in about the 12th digit, so doubletrs keeps the user's
+setting, and matches DoubletFinder run under the same setting.
+`keep.scale.data = TRUE` keeps the scaled real cells in the object, which
+adds 3 GiB at 200k cells, so 200k would no longer fit.
+
+A 16 GB laptop has less than 16 GiB free, so quote 150k as the size that
+fits in 14 GiB and 200k as the size that fits in 15 GiB (16 GB); this host
+could not apply a 16 GiB cap.
 
 ## Datasets
 
