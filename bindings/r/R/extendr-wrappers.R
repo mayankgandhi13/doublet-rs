@@ -24,6 +24,15 @@ rs_merged_block <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, cols, row
 #' @noRd
 rs_merged_row_nnz <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_merged_row_nnz, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
 
+#' Sum of each column of the merged matrix cbind(counts, doublets) for the
+#' given 1-based doublet parents: each merged cell's total count.
+#' @noRd
+rs_merged_col_sums <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_merged_col_sums, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
+
+#' Whether every value of `x` is a whole number from 0 to 2^31.
+#' @noRd
+rs_whole_counts <- function(x) .Call(wrap__rs_whole_counts, x)
+
 #' k nearest neighbours of the first `n_real` rows, 1-based.
 #' @noRd
 rs_find_neighbors <- function(pcs, n_real, k, threads) .Call(wrap__rs_find_neighbors, pcs, n_real, k, threads)
@@ -36,5 +45,20 @@ rs_compute_pann <- function(pcs, n_real, k, threads) .Call(wrap__rs_compute_pann
 #' matrix.
 #' @noRd
 rs_pann_sweep <- function(pcs, n_real, ks, threads) .Call(wrap__rs_pann_sweep, pcs, n_real, ks, threads)
+
+#' Starts a matrix of `ncol` columns whose rows are written to `path`.
+#' @noRd
+rs_disk_writer <- function(path, ncol) .Call(wrap__rs_disk_writer, path, ncol)
+
+#' Appends the rows of the numeric matrix `block` (rows x ncol) that
+#' `keep` marks.
+#' @noRd
+rs_disk_write_rows <- function(writer, block, keep) .Call(wrap__rs_disk_write_rows, writer, block, keep)
+
+#' The written rows as an R numeric matrix whose values stay in the file
+#' `path`, with the given `dimnames` and `feature.var` attribute. The file is
+#' removed when R collects the matrix.
+#' @noRd
+rs_disk_matrix <- function(writer, path, dimnames, feature_var) .Call(wrap__rs_disk_matrix, writer, path, dimnames, feature_var)
 
 # nolint end

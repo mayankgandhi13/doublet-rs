@@ -43,9 +43,14 @@ test_that("lean_preprocess() gives Seurat's standard preprocessing exactly", {
 test_that("lean_preprocess() can drop the scaled data", {
   std <- suppressWarnings(standard(counts, 100, 10))
   SeuratObject::LayerData(std[["RNA"]], layer = "scale.data") <- NULL
-  lean <- suppressWarnings(lean_preprocess(counts, nfeatures = 100, npcs = 10, keep.scale.data = FALSE))
-  expect_same_object(lean, std)
-  expect_false("scale.data" %in% SeuratObject::Layers(lean))
+  # The scaled data in memory, and in a file for the PCA.
+  for (disk in c(FALSE, TRUE)) {
+    old <- options(doubletrs.scaled_on_disk = disk, doubletrs.group_bytes = 3000)
+    lean <- suppressWarnings(lean_preprocess(counts, nfeatures = 100, npcs = 10, keep.scale.data = FALSE))
+    options(old)
+    expect_same_object(lean, std)
+    expect_false("scale.data" %in% SeuratObject::Layers(lean))
+  }
 })
 
 test_that("doubletFinder() gives the same result on a lean_preprocess() object", {

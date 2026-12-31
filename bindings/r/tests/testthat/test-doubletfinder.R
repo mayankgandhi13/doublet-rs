@@ -101,8 +101,9 @@ test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged
   # variable features used).
   # Several feature groups, normalised one at a time, as for large data.
-  for (group_bytes in c(2^30, 3000)) {
-    old <- options(doubletrs.group_bytes = group_bytes)
+  # The scaled matrix in memory and in a file.
+  for (group_bytes in c(2^30, 3000)) for (disk in c(FALSE, TRUE)) {
+    old <- options(doubletrs.group_bytes = group_bytes, doubletrs.scaled_on_disk = disk)
     for (s in list(seu, seurat5())) {
       out <- pcs_both_ways(s, 1:5)
       expect_true(out$supported)
@@ -131,6 +132,13 @@ test_that("the lean steps match Seurat's on the merged object, block by block", 
   # Small blocks, so block edges are exercised.
   norm <- doubletrs:::normalise_rows(src, rows, cmd$normalize, block = 7L)
   expect_identical(norm, SeuratObject::LayerData(m, "data")[features, ])
+  # Only these rows, with the rest of each cell's counts in one more row.
+  totals <- doubletrs:::merged_totals(src)
+  expect_identical(totals, Matrix::colSums(merged, na.rm = FALSE) |> unname())
+  for (block in c(7L, 1000L)) {
+    fast <- doubletrs:::normalise_rows(src, rows, cmd$normalize, block = block, totals = totals)
+    expect_identical(fast, norm)
+  }
   scaled <- doubletrs:::scale_rows(norm, cmd$scale, block = 3L)
   expect_identical(scaled, SeuratObject::LayerData(m, "scale.data")[features, ])
 })
@@ -243,4 +251,22 @@ test_that("modelHomotypic() and argument checks", {
   expect_error(doubletFinder(seu, PCs = 1:5, pK = 0.1, nExp = 1000), "larger than")
   expect_error(doubletFinder(seu, PCs = 1:5, pK = 0.1, nExp = 5, annotations = "x"),
                "not supported")
+})
+
+test_that("normalising some rows with the rest of each cell's counts is exact", {
+  skip_if_not_installed("Seurat")
+  set.seed(8)
+  counts <- Matrix::rsparsematrix(40, 12, 0.3, rand.x = function(n) rpois(n, 20) + 1)
+  counts[, 3] <- 0
+  counts[c(2, 5), 3] <- c(4, 9) # all of cell 3's counts in the rows below
+  counts[c(2, 5, 7), 4] <- 0 # none of cell 4's
+  dimnames(counts) <- list(paste0("g", 1:40), paste0("c", 1:12))
+  command <- list(normalization.method = "LogNormalize", scale.factor = 1e4, margin = 1)
+  full <- Seurat::NormalizeData(counts, verbose = FALSE)
+  rows <- c(7, 2, 5)
+  part <- doubletrs:::normalise_with_rest(counts[rows, ], Matrix::colSums(counts), command)
+  expect_identical(part, full[rows, ]@x)
+  # Counts that are not whole numbers keep the all-genes path.
+  src <- doubletrs:::merged_source(counts / 3, 4L, 1L)
+  expect_null(doubletrs:::merged_totals(src))
 })

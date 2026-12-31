@@ -8,6 +8,8 @@
 //! Computation runs on a thread pool of `threads` workers, and R objects
 //! are only created afterwards, on R's own thread.
 
+mod ondisk;
+
 use doublet_rs::matrix::col_major_to_row_major;
 use doublet_rs::{with_threads, CscView, Embedding, KnnMethod};
 use extendr_api::prelude::*;
@@ -262,12 +264,46 @@ fn rs_pann_sweep(
 
 // Macro to generate exports.
 // This ensures exported functions are registered with R.
+/// Sum of each column of the merged matrix cbind(counts, doublets) for the
+/// given 1-based doublet parents: each merged cell's total count.
+/// @noRd
+#[extendr]
+#[allow(clippy::too_many_arguments)]
+fn rs_merged_col_sums(
+    i: Robj,
+    p: Robj,
+    x: Robj,
+    n_genes: i32,
+    n_cells: i32,
+    cell_a: Vec<i32>,
+    cell_b: Vec<i32>,
+    threads: i32,
+) -> Result<Vec<f64>> {
+    let expr = csc_view(&i, &p, &x, n_genes, n_cells)?;
+    let pairs = parent_pairs(&cell_a, &cell_b)?;
+    with_threads(to_usize(threads, "threads")?, || {
+        doublet_rs::simulate::merged_col_sums(expr, &pairs)
+    })
+    .and_then(|r| r)
+    .map_err(fail)
+}
+
+/// Whether every value of `x` is a whole number from 0 to 2^31.
+/// @noRd
+#[extendr]
+fn rs_whole_counts(x: &[f64]) -> bool {
+    x.iter().all(|&v| (0.0..=2_147_483_648.0).contains(&v) && v.fract() == 0.0)
+}
+
 // See corresponding C code in `entrypoint.c`.
 extendr_module! {
     mod doubletrs;
+    use ondisk;
     fn rs_build_doublets;
     fn rs_merged_block;
     fn rs_merged_row_nnz;
+    fn rs_merged_col_sums;
+    fn rs_whole_counts;
     fn rs_find_neighbors;
     fn rs_compute_pann;
     fn rs_pann_sweep;

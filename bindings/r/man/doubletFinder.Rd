@@ -55,6 +55,29 @@ highest-scoring cells doublets. With the same seed, results are
 identical to DoubletFinder's, but the dense cells x cells distance matrix
 is never built.
 }
+\section{Large data}{
+
+Seurat's \code{RunPCA()} needs the scaled matrix of the variable features for
+every real and artificial cell whole: 5 GiB for 2,000 features at
+250,000 cells with \code{pN = 0.25}. When it would take more than 2 GiB and
+Seurat runs its Gram-matrix PCA (Seurat 5.6 and later), doubletrs writes
+it to a temporary file and maps it into memory, so the operating system
+keeps only the pages being read and can drop them whenever memory is
+short. Seurat's PCA reads exactly the same values, so the results are
+identical. It reads the file once with Seurat's default of one thread
+(\code{options(Seurat.nthreads = 1)}), but more than once with more threads.
+Options:
+\itemize{
+\item \code{doubletrs.scaled_on_disk}: \code{TRUE} or \code{FALSE} to always or never use a
+file;
+\item \code{doubletrs.disk_bytes}: the matrix size above which a file is used
+(default \code{2^31}, 2 GiB);
+\item \code{doubletrs.tmpdir}: the directory for the file (default \code{\link[=tempdir]{tempdir()}}).
+It needs twice the matrix size free while the file is written. The
+file is removed once the PCA is done.
+}
+}
+
 \examples{
 \dontshow{if (requireNamespace("Seurat", quietly = TRUE)) withAutoprint(\{ # examplesIf}
 seu <- SeuratObject::pbmc_small

@@ -36,6 +36,26 @@
 #' @return `seu` with metadata columns `pANN_<pN>_<pK>_<nExp>` and
 #'   `DF.classifications_<pN>_<pK>_<nExp>` (`"Singlet"` or `"Doublet"`),
 #'   named as DoubletFinder names them.
+#'
+#' @section Large data:
+#' Seurat's `RunPCA()` needs the scaled matrix of the variable features for
+#' every real and artificial cell whole: 5 GiB for 2,000 features at
+#' 250,000 cells with `pN = 0.25`. When it would take more than 2 GiB and
+#' Seurat runs its Gram-matrix PCA (Seurat 5.6 and later), doubletrs writes
+#' it to a temporary file and maps it into memory, so the operating system
+#' keeps only the pages being read and can drop them whenever memory is
+#' short. Seurat's PCA reads exactly the same values, so the results are
+#' identical. It reads the file once with Seurat's default of one thread
+#' (`options(Seurat.nthreads = 1)`), but more than once with more threads.
+#' Options:
+#' * `doubletrs.scaled_on_disk`: `TRUE` or `FALSE` to always or never use a
+#'   file;
+#' * `doubletrs.disk_bytes`: the matrix size above which a file is used
+#'   (default `2^31`, 2 GiB);
+#' * `doubletrs.tmpdir`: the directory for the file (default [tempdir()]).
+#'   It needs twice the matrix size free while the file is written. The
+#'   file is removed once the PCA is done.
+#'
 #' @export
 #' @examplesIf requireNamespace("Seurat", quietly = TRUE)
 #' seu <- SeuratObject::pbmc_small
@@ -417,14 +437,25 @@ merged_pcs_lean <- function(seu, src, PCs) {
   # Normalise and scale the features in groups, so that the normalised values
   # of only one group are in memory next to the scaled matrix. Each group
   # takes one pass of normalisation over all the cells; at 200,000 deep
-  # cells the normalised features take 1.9 GiB.
+  # cells the normalised features take 1.9 GiB. Large scaled matrices go in
+  # a file (see scaled_on_disk()).
   features <- rownames(src$counts)[rows]
-  scaled <- matrix(0, length(rows), merged_ncol(src), dimnames = list(features, src$cells))
+  n <- merged_ncol(src)
+  disk <- if (scaled_on_disk(length(rows), n)) disk_scaled(n)
+  if (is.null(disk)) scaled <- matrix(0, length(rows), n, dimnames = list(features, src$cells))
+  # Each feature's variance, as PrepDR5() computes it to drop features
+  # without any; row by row, so the same on blocks of rows.
+  vars <- numeric(length(rows))
+  # With whole-number counts, each group normalises only its own rows.
+  totals <- if (identical(cmd$normalize$normalization.method, "LogNormalize")) merged_totals(src)
   for (g in feature_groups(src, rows, getOption("doubletrs.group_bytes", 2^30))) {
-    norm <- normalise_rows(src, rows[g], cmd$normalize)
+    norm <- normalise_rows(src, rows[g], cmd$normalize, totals = totals)
     invisible(gc(verbose = FALSE))
     for (b in scale_blocks(norm)) {
-      scaled[g[b], ] <- scale_block(norm, b, cmd$scale)
+      block <- scale_block(norm, b, cmd$scale)
+      vars[g[b]] <- feature_variance(block)
+      if (is.null(disk)) scaled[g[b], ] <- block else disk_add(disk, block, vars[g[b]] > 0)
+      rm(block)
       invisible(gc(verbose = FALSE))
     }
     rm(norm)
@@ -432,9 +463,13 @@ merged_pcs_lean <- function(seu, src, PCs) {
   }
 
   # As PrepDR5(): drop features without variance.
-  has_var <- feature_variance(scaled) > 0
+  has_var <- vars > 0
   if (!any(has_var)) stop("None of the requested features have any variance", call. = FALSE)
-  if (!all(has_var)) scaled <- scaled[has_var, , drop = FALSE]
+  if (!is.null(disk)) {
+    scaled <- disk_matrix(disk, list(features[has_var], src$cells), vars[has_var])
+  } else if (!all(has_var)) {
+    scaled <- scaled[has_var, , drop = FALSE]
+  }
 
   # As RunPCA.StdAssay() calls it (approx, seed.use = 42).
   pca <- Seurat::RunPCA(scaled,
@@ -593,7 +628,7 @@ vst_info_supported <- function() {
 # NormalizeData() gives them for the merged object: Seurat's own
 # NormalizeData(), on blocks of merged cells built one at a time, keeping
 # only those rows.
-normalise_rows <- function(src, rows, command, block = 2000L) {
+normalise_rows <- function(src, rows, command, block = NULL, totals = NULL) {
   # The structure of those rows of the merged counts. R treats vectors from
   # Rust as shared and would copy one on its first change, so the normalised
   # values go in a vector of R's own, allocated once the counts' values are
@@ -605,23 +640,77 @@ normalise_rows <- function(src, rows, command, block = 2000L) {
   invisible(gc(verbose = FALSE))
   x <- numeric(length(i))
   n <- merged_ncol(src)
+  # Blocks of cells: all genes of 2,000 cells, or only these rows of 20,000.
+  block <- block %||% if (is.null(totals)) 2000L else 20000L
   for (start in seq.int(1L, n, by = block)) {
     js <- start:min(n, start + block - 1L)
-    # As NormalizeData.StdAssay() calls it on the counts layer.
-    part <- Seurat::NormalizeData(merged_block(src, cols = js),
-      normalization.method = command$normalization.method,
-      scale.factor = command$scale.factor,
-      margin = command$margin, verbose = FALSE
-    )
-    part <- part[rows, , drop = FALSE]
+    values <- if (is.null(totals)) {
+      # As NormalizeData.StdAssay() calls it on the counts layer.
+      part <- Seurat::NormalizeData(merged_block(src, cols = js),
+        normalization.method = command$normalization.method,
+        scale.factor = command$scale.factor,
+        margin = command$margin, verbose = FALSE
+      )
+      part[rows, , drop = FALSE]@x
+    } else {
+      normalise_with_rest(merged_block(src, rows = rows, cols = js), totals[js], command)
+    }
     from <- p[js[1L]]
     to <- p[js[length(js)] + 1L]
-    if (length(part@x) != to - from) stop("normalised block does not match the counts", call. = FALSE)
-    if (to > from) x[(from + 1L):to] <- part@x
-    rm(part)
+    if (length(values) != to - from) stop("normalised block does not match the counts", call. = FALSE)
+    if (to > from) x[(from + 1L):to] <- values
+    rm(values)
     invisible(gc(verbose = FALSE, full = FALSE))
   }
   merged_matrix(src, list(i = i, p = p, x = x), rows)
+}
+
+# Each merged cell's total count, when the counts are whole numbers (so are
+# the doublets' averages, to a half), else NULL. Sums of such numbers are
+# exact in any order, as long as they stay well below 2^53.
+merged_totals <- function(src) {
+  counts <- src$counts
+  if (!rs_whole_counts(counts@x)) return(NULL)
+  totals <- rs_merged_col_sums(
+    counts@i, counts@p, counts@x, nrow(counts), ncol(counts),
+    src$cell_a, src$cell_b, as_threads(src$threads)
+  )
+  if (length(totals) && max(totals) >= 2^50) return(NULL)
+  totals
+}
+
+# The non-zero values of `counts` (some genes x cells of the merged matrix),
+# normalised as NormalizeData() normalises them among all the genes, given
+# each cell's total. LogNormalize uses a cell's genes only through its
+# total, so the block gets one more row with the rest of each cell's counts:
+# its column sums are then the totals, exactly, as the counts are whole
+# numbers. Its values are the same as with every gene's row.
+normalise_with_rest <- function(counts, totals, command) {
+  rest <- totals - Matrix::colSums(counts)
+  has_rest <- rest != 0
+  nnz <- length(counts@x)
+  p <- counts@p + c(0L, cumsum(has_rest))
+  # The rest is the last value of its column.
+  last <- p[-1L][has_rest]
+  is_rest <- logical(nnz + length(last))
+  is_rest[last] <- TRUE
+  i <- integer(length(is_rest))
+  x <- numeric(length(is_rest))
+  i[!is_rest] <- counts@i
+  x[!is_rest] <- counts@x
+  i[is_rest] <- nrow(counts)
+  x[is_rest] <- rest[has_rest]
+  with_rest <- methods::new("dgCMatrix",
+    i = i, p = p, x = x, Dim = c(nrow(counts) + 1L, ncol(counts)),
+    Dimnames = list(c(rownames(counts), "doubletrs-rest"), colnames(counts))
+  )
+  rm(i, x, is_rest)
+  part <- Seurat::NormalizeData(with_rest,
+    normalization.method = command$normalization.method,
+    scale.factor = command$scale.factor,
+    margin = command$margin, verbose = FALSE
+  )
+  part@x[part@i < nrow(counts)]
 }
 
 # Seurat's ScaleData() of every row of `norm`, as ScaleData.StdAssay() calls

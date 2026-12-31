@@ -16,3 +16,8 @@ path = "document.rs"
 [dependencies]
 doublet_rs = { path = "../../../.." }
 extendr-api = "0.9"
+extendr-ffi = "0.9"
+memmap2 = "0.9"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

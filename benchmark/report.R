@@ -85,6 +85,10 @@ runs <- do.call(rbind, lapply(metas, function(f) {
     alloc_refused = m$alloc_refused %||% NA,
     cap_gib = num(m$cap_gib %||% NA), swap_allowed_gib = num(m$swap_allowed_gib %||% NA),
     max_swap_used_gib = if (!is.null(rss) && nrow(rss)) max(rss$swap_gib, na.rm = TRUE) else NA,
+    # Sampled each second; mapped file pages excluded (see run_case.sh).
+    max_anon_sampled_gib = if (!is.null(rss) && nrow(rss) && "anon_gib" %in% names(rss)) {
+      max(rss$anon_gib, na.rm = TRUE)
+    } else NA,
     cells = num(get("cells")), genes = num(get("genes")), nonzeros = num(get("nonzeros")),
     known_doublets = num(get("known_doublets")), threads = num(get("threads")),
     seconds_load = num(get("seconds_load")), seconds_preprocess = num(get("seconds_preprocess")),

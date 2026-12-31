@@ -26,7 +26,10 @@ lean_preprocess(
 
 \item{keep.scale.data}{If \code{FALSE}, the \code{scale.data} layer is dropped once
 the PCA is done. It is the size of a dense matrix of the variable
-features (3 GiB at 200,000 cells); \code{\link[=doubletFinder]{doubletFinder()}} does not use it.}
+features (3 GiB at 200,000 cells); \code{\link[=doubletFinder]{doubletFinder()}} does not use it.
+A large scaled matrix is then also kept in a temporary file for the
+PCA rather than in memory, with identical results (see "Large data" in
+\code{\link[=doubletFinder]{doubletFinder()}}).}
 
 \item{verbose}{Passed to the Seurat functions.}
 

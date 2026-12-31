@@ -26,6 +26,9 @@
 #' @param keep.scale.data If `FALSE`, the `scale.data` layer is dropped once
 #'   the PCA is done. It is the size of a dense matrix of the variable
 #'   features (3 GiB at 200,000 cells); [doubletFinder()] does not use it.
+#'   A large scaled matrix is then also kept in a temporary file for the
+#'   PCA rather than in memory, with identical results (see "Large data" in
+#'   [doubletFinder()]).
 #' @param verbose Passed to the Seurat functions.
 #' @param threads Number of threads for the Rust core.
 #' @return A Seurat object.
@@ -48,6 +51,8 @@ lean_preprocess <- function(counts, project = "SeuratProject", nfeatures = 2000,
     # ScaleData() hands its scaled matrix to RunPCA() here rather than
     # through the object; see lean_scale_data().
     state <- new.env(parent = emptyenv())
+    # The scaled data can go in a file only when it is not kept.
+    state$disk_ok <- !isTRUE(keep.scale.data)
     FindVariableFeatures <- seurat_step("FindVariableFeatures", lean_variable_features(threads))
     ScaleData <- seurat_step("ScaleData", lean_scale_data(threads, state))
     RunPCA <- seurat_step("RunPCA", lean_pca(state, keep.scale.data))
@@ -187,26 +192,46 @@ lean_scale_data <- function(threads, state) {
     # ScaleData() of data[features, ], as LayerData(features = features)
     # gives it, in groups of features so that only one group of those
     # sparse rows is in memory next to the dense scaled matrix.
+    # When the scaled data is not kept, a large scaled matrix goes in a file
+    # that RunPCA() reads (see scaled_on_disk()), holding only the features
+    # with variance, as PrepDR5() passes them on.
     src <- as_source(methods::slot(a, "layers")[["data"]], threads)
     rows <- match(features, SeuratObject::Features(x = a, layer = "data"))
     cells <- SeuratObject::Cells(x = a, layer = "data")
-    scaled <- matrix(0, length(features), length(cells), dimnames = list(features, cells))
+    disk <- if (isTRUE(state$disk_ok) && scaled_on_disk(length(features), length(cells))) {
+      disk_scaled(length(cells))
+    }
+    if (is.null(disk)) scaled <- matrix(0, length(features), length(cells), dimnames = list(features, cells))
+    vars <- numeric(length(features))
     for (g in feature_groups(src, rows, getOption("doubletrs.group_bytes", 2^28))) {
       norm <- merged_block(src, rows = rows[g])
       norm@Dimnames <- list(features[g], cells)
       for (b in scale_blocks(norm)) {
-        scaled[g[b], ] <- scale_block(norm, b, args)
+        block <- scale_block(norm, b, args)
+        if (is.null(disk)) {
+          scaled[g[b], ] <- block
+        } else {
+          vars[g[b]] <- seurat_internal("RowVar")(block)
+          disk_add(disk, block, vars[g[b]] > 0)
+        }
+        rm(block)
         invisible(gc(verbose = FALSE))
       }
       rm(norm)
       invisible(gc(verbose = FALSE))
     }
     rm(src)
+    if (!is.null(disk)) {
+      keep <- vars > 0
+      if (!any(keep)) stop("None of the requested features have any variance", call. = FALSE)
+      scaled <- disk_matrix(disk, list(features[keep], cells), vars[keep])
+      state$scaled_features <- features
+    }
     empty <- methods::new("dgCMatrix",
-      i = integer(0), p = integer(ncol(scaled) + 1L), x = numeric(0),
-      Dim = dim(scaled), Dimnames = dimnames(scaled)
+      i = integer(0), p = integer(length(cells) + 1L), x = numeric(0),
+      Dim = c(length(features), length(cells)), Dimnames = list(features, cells)
     )
-    SeuratObject::LayerData(a, layer = "scale.data", features = rownames(scaled)) <- empty
+    SeuratObject::LayerData(a, layer = "scale.data", features = features) <- empty
     state$assay <- assay
     state$scaled <- scaled
     rm(scaled)
@@ -239,8 +264,20 @@ lean_pca <- function(state, keep.scale.data) {
     rm("scaled", envir = state)
     a <- object[[assay]]
     features <- args$features %||% SeuratObject::VariableFeatures(object = a)
+    if (!is.null(state$scaled_features)) {
+      # The scaled data is in a file, holding the features with variance.
+      if (!identical(features, state$scaled_features)) {
+        stop("lean_preprocess() runs RunPCA() on the features it scaled", call. = FALSE)
+      }
+      features <- rownames(scaled)
+      rm("scaled_features", envir = state)
+    }
     features <- features[features %in% rownames(scaled)]
-    keep <- seurat_internal("RowVar")(if (identical(rownames(scaled), features)) scaled else scaled[features, , drop = FALSE]) > 0
+    # Row variances as PrepDR5() computes them: already known for a scaled
+    # matrix in a file (computed on its blocks; it holds the rows in order).
+    vars <- attr(scaled, "feature.var") %||%
+      seurat_internal("RowVar")(if (identical(rownames(scaled), features)) scaled else scaled[features, , drop = FALSE])
+    keep <- vars > 0
     if (!any(keep)) stop("None of the requested features have any variance", call. = FALSE)
     data.use <- if (identical(rownames(scaled), features[keep])) scaled else scaled[features[keep], , drop = FALSE]
     pca <- Seurat::RunPCA(

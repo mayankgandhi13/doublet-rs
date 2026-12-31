@@ -194,6 +194,23 @@ pub fn merged_nnz<I: SparseIndex>(
         .collect())
 }
 
+/// Sum of each column of the merged real + doublet matrix
+/// `cbind(expr, doublets(pairs))`: each cell's total count.
+pub fn merged_col_sums<I: SparseIndex>(
+    expr: CscView<'_, I>,
+    pairs: &[(usize, usize)],
+) -> Result<Vec<f64>> {
+    check_pairs(expr, pairs)?;
+    Ok((0..expr.n_cols() + pairs.len())
+        .into_par_iter()
+        .map(|c| {
+            let mut total = 0.0;
+            merged_column(expr, pairs, c, |_, v| total += v);
+            total
+        })
+        .collect())
+}
+
 /// Number of non-zeros of each row of the merged real + doublet matrix
 /// `cbind(expr, doublets(pairs))`, e.g. to split it into blocks of rows of
 /// similar size.
@@ -558,6 +575,10 @@ mod tests {
             .map(|r| all.iter().filter(|&&c| column(c)[r] != 0.0).count())
             .collect();
         assert_eq!(row_nnz, want);
+
+        let col_sums = merged_col_sums(toy(), &pairs).unwrap();
+        let want: Vec<f64> = all.iter().map(|&c| column(c).iter().sum()).collect();
+        assert_eq!(col_sums, want);
 
         assert!(merged_block(&pairs, &[8], None).is_err());
         assert!(merged_block(&pairs, &[0], Some(&[3])).is_err());

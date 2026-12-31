@@ -143,12 +143,15 @@ Rscript "$here/run_one.R" "$tool" "$data" "$seed" "$threads" "$out" > "$out/$run
 rpid=$!
 
 (
-  printf 'seconds\trss_gib\tswap_gib\n'
+  # RSS splits into anonymous memory (the process's own allocations) and
+  # mapped file pages, which the kernel can drop whenever memory is short
+  # (doubletrs maps its large scaled matrices from a file).
+  printf 'seconds\trss_gib\tswap_gib\tanon_gib\tfile_gib\n'
   while kill -0 "$rpid" 2>/dev/null; do
     pid=$(cat "$out/$run_id.pid" 2>/dev/null || echo "$rpid")
     awk -v t="$(date +%s.%N)" -v t0="$t0" '
-      /^VmRSS/ {r = $2} /^VmSwap/ {s = $2}
-      END {if (r != "") printf "%.1f\t%.3f\t%.3f\n", t - t0, r / 2^20, s / 2^20}' \
+      /^VmRSS/ {r = $2} /^VmSwap/ {s = $2} /^RssAnon/ {a = $2} /^RssFile/ {f = $2}
+      END {if (r != "") printf "%.1f\t%.3f\t%.3f\t%.3f\t%.3f\n", t - t0, r / 2^20, s / 2^20, a / 2^20, f / 2^20}' \
       "/proc/$pid/status" 2>/dev/null
     sleep 1
   done
