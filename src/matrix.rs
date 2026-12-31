@@ -112,6 +112,21 @@ impl<'a, I: SparseIndex> CscView<'a, I> {
         self.data.len()
     }
 
+    /// Column pointers (`n_cols + 1` entries).
+    pub fn indptr(&self) -> &'a [I] {
+        self.indptr
+    }
+
+    /// Row index of every stored value, column by column.
+    pub fn indices(&self) -> &'a [I] {
+        self.indices
+    }
+
+    /// Stored values, column by column.
+    pub fn data(&self) -> &'a [f64] {
+        self.data
+    }
+
     /// Row indices and values of column `col`.
     ///
     /// # Panics

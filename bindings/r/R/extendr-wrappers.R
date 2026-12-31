@@ -11,6 +11,12 @@ NULL
 #' @noRd
 rs_build_doublets <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_build_doublets, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
 
+#' The real cells followed by doublets of the given 1-based parents, i.e.
+#' the slots of cbind(counts, doublets), written by the core straight into
+#' new R vectors: neither the doublets nor the merged matrix exist twice.
+#' @noRd
+rs_with_doublets <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_with_doublets, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
+
 #' k nearest neighbours of the first `n_real` rows, 1-based.
 #' @noRd
 rs_find_neighbors <- function(pcs, n_real, k, threads) .Call(wrap__rs_find_neighbors, pcs, n_real, k, threads)

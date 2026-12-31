@@ -72,6 +72,21 @@ test_that("seurat_counts() gives LayerData()'s counts", {
   expect_identical(doubletrs:::seurat_counts(seu), SeuratObject::LayerData(seu, layer = "counts"))
 })
 
+test_that("with_doublets() is cbind() of the counts and their doublets", {
+  counts <- doubletrs:::seurat_counts(seu)
+  for (threads in c(1L, 2L)) {
+    set.seed(3)
+    merged <- doubletrs:::with_doublets(counts, 50L, threads)
+    set.seed(3)
+    cell_a <- sample.int(ncol(counts), 50L, replace = TRUE)
+    cell_b <- sample.int(ncol(counts), 50L, replace = TRUE)
+    doublets <- doubletrs:::build_doublets(counts, cell_a, cell_b, threads)
+    colnames(doublets) <- paste0("X", seq_len(50L))
+    expect_identical(merged, cbind(counts, doublets))
+    expect_true(methods::validObject(merged))
+  }
+})
+
 test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is checked for Seurat 5 and 6")
   # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged

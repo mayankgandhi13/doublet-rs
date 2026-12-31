@@ -27,6 +27,45 @@ fn row_major(pcs: &RMatrix<f64>) -> (Vec<f64>, usize, usize) {
     (col_major_to_row_major(pcs.data(), n, d), n, d)
 }
 
+/// dgCMatrix slots as a borrowed CSC matrix.
+fn csc_view<'a>(
+    i: &'a Robj,
+    p: &'a Robj,
+    x: &'a Robj,
+    n_genes: i32,
+    n_cells: i32,
+) -> Result<CscView<'a, i32>> {
+    let i = i
+        .as_integer_slice()
+        .ok_or_else(|| fail("`i` slot must be integer"))?;
+    let p = p
+        .as_integer_slice()
+        .ok_or_else(|| fail("`p` slot must be integer"))?;
+    let x = x
+        .as_real_slice()
+        .ok_or_else(|| fail("`x` slot must be double"))?;
+    CscView::new(
+        to_usize(n_genes, "n_genes")?,
+        to_usize(n_cells, "n_cells")?,
+        p,
+        i,
+        x,
+    )
+    .map_err(fail)
+}
+
+/// 0-based (cell_a, cell_b) pairs from 1-based R indices.
+fn parent_pairs(cell_a: &[i32], cell_b: &[i32]) -> Result<Vec<(usize, usize)>> {
+    if cell_a.len() != cell_b.len() {
+        return Err(fail("`cell_a` and `cell_b` must have the same length"));
+    }
+    cell_a
+        .iter()
+        .zip(cell_b)
+        .map(|(&a, &b)| Ok((to_usize(a - 1, "cell_a")?, to_usize(b - 1, "cell_b")?)))
+        .collect()
+}
+
 /// Build doublets from dgCMatrix slots and 1-based parent cell indices
 /// (drawn in R, so `set.seed()` controls them). Returns the doublet matrix
 /// slots.
@@ -43,32 +82,8 @@ fn rs_build_doublets(
     cell_b: Vec<i32>,
     threads: i32,
 ) -> Result<List> {
-    let i = i
-        .as_integer_slice()
-        .ok_or_else(|| fail("`i` slot must be integer"))?;
-    let p = p
-        .as_integer_slice()
-        .ok_or_else(|| fail("`p` slot must be integer"))?;
-    let x = x
-        .as_real_slice()
-        .ok_or_else(|| fail("`x` slot must be double"))?;
-    let expr = CscView::new(
-        to_usize(n_genes, "n_genes")?,
-        to_usize(n_cells, "n_cells")?,
-        p,
-        i,
-        x,
-    )
-    .map_err(fail)?;
-    if cell_a.len() != cell_b.len() {
-        return Err(fail("`cell_a` and `cell_b` must have the same length"));
-    }
-    let pairs: Vec<(usize, usize)> = cell_a
-        .iter()
-        .zip(&cell_b)
-        .map(|(&a, &b)| Ok((to_usize(a - 1, "cell_a")?, to_usize(b - 1, "cell_b")?)))
-        .collect::<Result<_>>()?;
-
+    let expr = csc_view(&i, &p, &x, n_genes, n_cells)?;
+    let pairs = parent_pairs(&cell_a, &cell_b)?;
     let matrix = with_threads(to_usize(threads, "threads")?, || {
         doublet_rs::simulate::build_doublets(expr, &pairs)
     })
@@ -77,6 +92,58 @@ fn rs_build_doublets(
 
     let (indptr, indices, data) = matrix.into_parts();
     Ok(list!(i = indices, p = indptr, x = data))
+}
+
+/// The real cells followed by doublets of the given 1-based parents, i.e.
+/// the slots of cbind(counts, doublets), written by the core straight into
+/// new R vectors: neither the doublets nor the merged matrix exist twice.
+/// @noRd
+#[extendr]
+#[allow(clippy::too_many_arguments)]
+fn rs_with_doublets(
+    i: Robj,
+    p: Robj,
+    x: Robj,
+    n_genes: i32,
+    n_cells: i32,
+    cell_a: Vec<i32>,
+    cell_b: Vec<i32>,
+    threads: i32,
+) -> Result<List> {
+    let expr = csc_view(&i, &p, &x, n_genes, n_cells)?;
+    let pairs = parent_pairs(&cell_a, &cell_b)?;
+    let threads = to_usize(threads, "threads")?;
+    let nnz = with_threads(threads, || doublet_rs::simulate::doublet_nnz(expr, &pairs))
+        .and_then(|r| r)
+        .map_err(fail)?;
+    let total = expr.nnz() + nnz.iter().sum::<usize>();
+    if total > i32::MAX as usize {
+        return Err(fail(format!(
+            "the merged matrix would have {total} non-zeros, more than a dgCMatrix holds"
+        )));
+    }
+
+    // R vectors, allocated here on R's thread and filled by the thread pool.
+    let mut out_p: Robj = Integers::new(expr.n_cols() + pairs.len() + 1).into();
+    let mut out_i: Robj = Integers::new(total).into();
+    let mut out_x: Robj = Doubles::new(total).into();
+    {
+        let indptr = out_p
+            .as_integer_slice_mut()
+            .ok_or_else(|| fail("integer vector expected"))?;
+        let indices = out_i
+            .as_integer_slice_mut()
+            .ok_or_else(|| fail("integer vector expected"))?;
+        let data = out_x
+            .as_real_slice_mut()
+            .ok_or_else(|| fail("double vector expected"))?;
+        with_threads(threads, || {
+            doublet_rs::simulate::write_with_doublets(expr, &pairs, &nnz, indptr, indices, data)
+        })
+        .and_then(|r| r)
+        .map_err(fail)?;
+    }
+    Ok(list!(i = out_i, p = out_p, x = out_x))
 }
 
 /// k nearest neighbours of the first `n_real` rows, 1-based.
@@ -143,6 +210,7 @@ fn rs_pann_sweep(
 extendr_module! {
     mod doubletrs;
     fn rs_build_doublets;
+    fn rs_with_doublets;
     fn rs_find_neighbors;
     fn rs_compute_pann;
     fn rs_pann_sweep;

@@ -267,9 +267,18 @@ with_doublets <- function(data, n_doublets, threads) {
   data <- as_dgc(data)
   cell_a <- sample.int(ncol(data), n_doublets, replace = TRUE)
   cell_b <- sample.int(ncol(data), n_doublets, replace = TRUE)
-  doublets <- build_doublets(data, cell_a, cell_b, threads)
-  colnames(doublets) <- paste0("X", seq_len(n_doublets))
-  cbind(data, doublets)
+  # cbind(data, build_doublets(...)), written by the core into one set of
+  # slots: the doublets never exist apart from the merged matrix.
+  out <- rs_with_doublets(
+    data@i, data@p, data@x, nrow(data), ncol(data),
+    as.integer(cell_a), as.integer(cell_b), as_threads(threads)
+  )
+  cells <- colnames(data) %||% rep("", ncol(data))
+  methods::new("dgCMatrix",
+    i = out$i, p = out$p, x = out$x,
+    Dim = c(nrow(data), ncol(data) + as.integer(n_doublets)),
+    Dimnames = list(rownames(data), c(cells, paste0("X", seq_len(n_doublets))))
+  )
 }
 
 # The merged counts of with_doublets() in a box, as `box$counts`.
@@ -437,7 +446,10 @@ variable_rows <- function(counts, command) {
 normalise_rows <- function(counts, rows, command, block = 2000L) {
   norm <- counts[rows, , drop = FALSE]
   p <- norm@p
-  x <- numeric(length(norm@x))
+  # Take the values out of the matrix so `x` is their only reference and
+  # each block overwrites them in place, with no second vector of this size.
+  x <- norm@x
+  norm@x <- numeric(0)
   n <- ncol(counts)
   for (start in seq.int(1L, n, by = block)) {
     js <- start:min(n, start + block - 1L)
