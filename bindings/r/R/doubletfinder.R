@@ -640,8 +640,9 @@ normalise_rows <- function(src, rows, command, block = NULL, totals = NULL) {
   invisible(gc(verbose = FALSE))
   x <- numeric(length(i))
   n <- merged_ncol(src)
-  # Blocks of cells: all genes of 2,000 cells, or only these rows of 20,000.
-  block <- block %||% if (is.null(totals)) 2000L else 20000L
+  # Blocks of cells: all genes of 2,000 cells, or only these rows of 4,000
+  # (a few copies of each block exist at a time).
+  block <- block %||% if (is.null(totals)) 2000L else 4000L
   for (start in seq.int(1L, n, by = block)) {
     js <- start:min(n, start + block - 1L)
     values <- if (is.null(totals)) {
