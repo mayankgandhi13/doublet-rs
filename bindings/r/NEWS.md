@@ -39,15 +39,31 @@
   later the `vst` statistics are Seurat's own row functions run on those
   blocks; results stay identical. `ScaleData()` runs on small blocks, and
   each block's temporary copies are freed before the next.
+* `doubletFinder()` and `lean_preprocess(keep.scale.data = FALSE)` keep a
+  large scaled matrix in a temporary file instead of R's memory. `RunPCA()`
+  needs the scaled matrix of the variable features whole: 5 GiB at 250,000
+  cells and their artificial doublets. Above 2 GiB, with Seurat 5.6 or
+  later, it is written to a file a block of rows at a time and mapped back
+  as an R numeric matrix, so the operating system keeps only the pages being
+  read. Seurat's Gram-matrix PCA reads exactly the same values, so results
+  are identical. Options `doubletrs.scaled_on_disk`, `doubletrs.disk_bytes`
+  and `doubletrs.tmpdir`; see "Large data" in `?doubletFinder`.
+* `doubletFinder()` and `paramSweep()` normalise each group of variable
+  features on its own rows when the counts are whole numbers, with one more
+  row holding the rest of each cell's counts, so the column sums are the
+  cells' totals exactly. This gives `NormalizeData()`'s values without
+  building every gene of every cell for each group: detection at 250,000
+  brain-depth cells went from 18.6 to 9.8 minutes on 4 threads.
 * Together: with Seurat 6.0.1, 100,000 cells at brain-like depth (2,300
   genes per cell) went from out of memory under a 14 GiB cap to a 9.9 GiB
   peak for the whole run with Seurat's own preprocessing, and to 7.8 GiB
   with `lean_preprocess(keep.scale.data = FALSE)`. With `lean_preprocess()`,
-  150,000 cells peak at 11.1 GiB (14.6 GiB with Seurat's preprocessing) and
-  200,000 cells at 14.5 GiB, so 200,000 brain-depth cells fit in 16 GB.
-  Detection then sets the peak: the user's object, the scaled matrix of the
-  variable features for real and artificial cells (4 GiB at 200,000 cells)
-  and `RunPCA()`'s working memory. The lean path covers
+  150,000 cells peak at 11.0 GiB (14.6 GiB with Seurat's preprocessing),
+  and with the scaled matrix in a file 250,000 cells run under a 14 GiB cap
+  (13.0 GiB of memory of their own at most; 18 minutes on 4 threads), so
+  250,000 brain-depth cells fit in 16 GB. The user's object (11.4 GiB at
+  250,000 cells: counts and normalised data) and `RunPCA()`'s working
+  memory then set the peak. The lean path covers
   LogNormalize, `vst` variable features, linear `ScaleData()` and standard `RunPCA()`; other workflows
   (SCTransform, other normalisations, v3 assays) still go through Seurat, as
   does everything with `options(doubletrs.lean = FALSE)`.
