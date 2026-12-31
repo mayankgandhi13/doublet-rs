@@ -100,11 +100,16 @@ test_that("the lean merged-PCA path gives Seurat's PCs exactly", {
   skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is checked for Seurat 5 and 6")
   # Seurat 3 object (ScaleData features recorded) and Seurat 5 object (merged
   # variable features used).
-  for (s in list(seu, seurat5())) {
-    out <- pcs_both_ways(s, 1:5)
-    expect_true(out$supported)
-    expect_identical(out$lean$pcs, out$full$pcs)
-    expect_identical(out$lean$next_draw, out$full$next_draw)
+  # Several feature groups, normalised one at a time, as for large data.
+  for (group_bytes in c(2^30, 3000)) {
+    old <- options(doubletrs.group_bytes = group_bytes)
+    for (s in list(seu, seurat5())) {
+      out <- pcs_both_ways(s, 1:5)
+      expect_true(out$supported)
+      expect_identical(out$lean$pcs, out$full$pcs)
+      expect_identical(out$lean$next_draw, out$full$next_draw)
+    }
+    options(old)
   }
 })
 

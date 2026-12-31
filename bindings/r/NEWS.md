@@ -19,6 +19,15 @@
 * `doubletFinder()` and `paramSweep()` no longer copy the counts:
   `LayerData()` copies the whole layer, so the counts matrix of a Seurat v5
   assay is now used directly when it holds every feature and cell.
+* New `lean_preprocess()`: Seurat's standard preprocessing
+  (`CreateSeuratObject()`, `NormalizeData()`, `FindVariableFeatures()`,
+  `ScaleData()`, `RunPCA()`) with the same result (layers, metadata,
+  variable features, PCA and recorded parameters) and much less memory.
+  Seurat's steps copy the counts more than once (`CreateSeuratObject()`
+  peaks near 3.7 times their size) and the scaled data twice; here each
+  step calls the same Seurat functions on blocks and stores their results
+  without copies. `keep.scale.data = FALSE` drops the scaled data after the
+  PCA. Needs Seurat 5.6 to 6.x; other versions run Seurat's five calls.
 * `doubletFinder()` and `paramSweep()` never build the whole merged matrix
   of real and artificial cells on the lean path. It is larger than the
   counts (6 GiB at 150,000 brain-depth cells), so they keep only the counts

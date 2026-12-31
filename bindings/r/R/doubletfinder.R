@@ -280,10 +280,10 @@ merged_source <- function(data, n_doublets, threads) {
 }
 
 # A merged matrix that is already built, as a source.
-as_source <- function(merged) {
+as_source <- function(merged, threads = 1L) {
   merged <- as_dgc(merged)
   list(
-    counts = merged, cell_a = integer(0), cell_b = integer(0), threads = 1L,
+    counts = merged, cell_a = integer(0), cell_b = integer(0), threads = threads,
     cells = colnames(merged) %||% rep("", ncol(merged))
   )
 }
@@ -403,11 +403,22 @@ merged_pcs_lean <- function(seu, src, PCs) {
   }
   rows <- rows[!is.na(rows)]
 
-  norm <- normalise_rows(src, rows, cmd$normalize)
-  invisible(gc(verbose = FALSE))
-  scaled <- scale_rows(norm, cmd$scale)
-  rm(norm)
-  invisible(gc(verbose = FALSE))
+  # Normalise and scale the features in groups, so that the normalised values
+  # of only one group are in memory next to the scaled matrix. Each group
+  # takes one pass of normalisation over all the cells; at 200,000 deep
+  # cells the normalised features take 1.9 GiB.
+  features <- rownames(src$counts)[rows]
+  scaled <- matrix(0, length(rows), merged_ncol(src), dimnames = list(features, src$cells))
+  for (g in feature_groups(src, rows, getOption("doubletrs.group_bytes", 2^30))) {
+    norm <- normalise_rows(src, rows[g], cmd$normalize)
+    invisible(gc(verbose = FALSE))
+    for (b in scale_blocks(norm)) {
+      scaled[g[b], ] <- scale_block(norm, b, cmd$scale)
+      invisible(gc(verbose = FALSE))
+    }
+    rm(norm)
+    invisible(gc(verbose = FALSE))
+  }
 
   # As PrepDR5(): drop features without variance.
   has_var <- feature_variance(scaled) > 0
@@ -480,7 +491,7 @@ vst_info_whole <- function(counts, command) {
 # its own span and clip: Seurat's C++ row statistics treat each gene on its
 # own, so calling them on blocks of genes gives exactly the same numbers, and
 # the loess fit and ranking are the same R code on the same numbers.
-vst_info <- function(src, command, max_nnz = 2^26) {
+vst_info <- function(src, command, max_nnz = getOption("doubletrs.max_nnz", 2^26)) {
   defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
   span <- eval(defaults$span)
   clip <- eval(defaults$clip)
@@ -600,23 +611,45 @@ normalise_rows <- function(src, rows, command, block = 2000L) {
 # time. ScaleData() keeps a few dense copies of its block, so blocks hold
 # about 64 MB (40 features at 200,000 cells): the scaled matrix and `norm`
 # are already in memory.
-scale_rows <- function(norm, command, block = max(10L, min(250L, 2^23 %/% max(1L, ncol(norm))))) {
-  features <- rownames(norm)
-  scaled <- matrix(0, nrow(norm), ncol(norm), dimnames = list(features, colnames(norm)))
-  for (start in seq.int(1L, length(features), by = block)) {
-    b <- start:min(length(features), start + block - 1L)
-    scaled[b, ] <- Seurat::ScaleData(norm[b, , drop = FALSE],
-      features = features[b],
-      model.use = command$model.use,
-      do.scale = command$do.scale,
-      do.center = command$do.center,
-      scale.max = command$scale.max,
-      block.size = command$block.size,
-      min.cells.to.block = command$min.cells.to.block, verbose = FALSE
-    )
+scale_rows <- function(norm, command, block = NULL) {
+  scaled <- matrix(0, nrow(norm), ncol(norm), dimnames = dimnames(norm))
+  for (b in scale_blocks(norm, block)) {
+    scaled[b, ] <- scale_block(norm, b, command)
     invisible(gc(verbose = FALSE))
   }
   scaled
+}
+
+# Blocks of rows of `norm` for scale_block().
+scale_blocks <- function(norm, block = NULL) {
+  block <- block %||% max(10L, min(250L, 2^23 %/% max(1L, ncol(norm))))
+  n <- nrow(norm)
+  unname(split(seq_len(n), (seq_len(n) - 1L) %/% block))
+}
+
+# Rows `b` of `norm` scaled as ScaleData.StdAssay() calls ScaleData().
+scale_block <- function(norm, b, command) {
+  Seurat::ScaleData(norm[b, , drop = FALSE],
+    features = rownames(norm)[b],
+    model.use = command$model.use,
+    do.scale = command$do.scale,
+    do.center = command$do.center,
+    scale.max = command$scale.max,
+    block.size = command$block.size,
+    min.cells.to.block = command$min.cells.to.block, verbose = FALSE
+  )
+}
+
+# Groups of positions in `rows` whose normalised values (a dgCMatrix of those
+# rows of the merged matrix) take about `bytes` each.
+feature_groups <- function(src, rows, bytes) {
+  counts <- src$counts
+  nnz <- rs_merged_row_nnz(
+    counts@i, counts@p, counts@x, nrow(counts), ncol(counts),
+    src$cell_a, src$cell_b, as_threads(src$threads)
+  )[rows]
+  size <- 12 * nnz # 4-byte row index and 8-byte value per non-zero
+  unname(split(seq_along(rows), (cumsum(size) - size) %/% bytes))
 }
 
 # Each feature's variance, as PrepDR5() computes it to drop features without
@@ -646,7 +679,7 @@ seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inher
 # them on blocks of genes gives exactly the same numbers. They are Seurat's
 # own compiled functions, not a copy, so the floating point matches on every
 # platform.
-vst_rows <- function(src, command, max_nnz = 2^26) {
+vst_rows <- function(src, command, max_nnz = getOption("doubletrs.max_nnz", 2^26)) {
   defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
   span <- eval(defaults$span)
   clip <- eval(defaults$clip)
