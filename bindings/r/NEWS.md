@@ -19,17 +19,22 @@
 * `doubletFinder()` and `paramSweep()` no longer copy the counts:
   `LayerData()` copies the whole layer, so the counts matrix of a Seurat v5
   assay is now used directly when it holds every feature and cell.
-* `doubletFinder()` and `paramSweep()` build the merged real and artificial
-  counts in one step: the artificial cells are written straight into the
-  merged matrix, instead of being built, copied to R and bound to the real
-  cells. Normalisation of the merged cells also overwrites its values in
-  place.
-* Together: under a 14 GiB cap with Seurat 6.0.1, 100,000 cells at
-  brain-like depth (2,300 genes per cell) went from out of memory to a
-  12.0 GiB peak for the whole run, most of it the user's Seurat object and
-  Seurat's own preprocessing of the real cells; 110,000 cells peak at
-  13.2 GiB. The lean path covers LogNormalize, `vst` variable
-  features, linear `ScaleData()` and standard `RunPCA()`; other workflows
+* `doubletFinder()` and `paramSweep()` never build the whole merged matrix
+  of real and artificial cells on the lean path. It is larger than the
+  counts (6 GiB at 150,000 brain-depth cells), so they keep only the counts
+  and each doublet's two parents, and the Rust core builds the block each
+  step needs straight into R vectors: blocks of cells to normalise, the
+  variable features' rows of the normalised matrix (overwritten in place),
+  and blocks of genes for the `vst` variable features. On Seurat 5.6 and
+  later the `vst` statistics are Seurat's own row functions run on those
+  blocks; results stay identical. `ScaleData()` runs on small blocks, and
+  each block's temporary copies are freed before the next.
+* Together: with Seurat 6.0.1, 100,000 cells at brain-like depth (2,300
+  genes per cell) went from out of memory under a 14 GiB cap to a 9.9 GiB
+  peak for the whole run, and 150,000 cells peak at 14.6 GiB (under a
+  15 GiB cap). Detection stays below Seurat's own preprocessing of the real
+  cells at every size, so Seurat sets the limit. The lean path covers
+  LogNormalize, `vst` variable features, linear `ScaleData()` and standard `RunPCA()`; other workflows
   (SCTransform, other normalisations, v3 assays) still go through Seurat, as
   does everything with `options(doubletrs.lean = FALSE)`.
 * Installing on Windows with Rust 1.101 or later failed to link: the
