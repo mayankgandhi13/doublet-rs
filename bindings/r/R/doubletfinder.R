@@ -306,17 +306,28 @@ row_blocks <- function(src, max_nnz) {
 # doublets)[rows, cols] would give it (all rows or columns when NULL; rows in
 # any order). Written by the core straight into the matrix's slots.
 merged_block <- function(src, rows = NULL, cols = NULL) {
+  merged_matrix(src, merged_parts(src, rows, cols), rows, cols)
+}
+
+# The i, p and x of merged_block(src, rows, cols).
+merged_parts <- function(src, rows = NULL, cols = NULL) {
   counts <- src$counts
   cols <- if (is.null(cols)) seq_len(merged_ncol(src)) else as.integer(cols)
   if (!is.null(rows)) rows <- as.integer(rows)
-  out <- rs_merged_block(
+  rs_merged_block(
     counts@i, counts@p, counts@x, nrow(counts), ncol(counts),
     src$cell_a, src$cell_b, cols, rows, as_threads(src$threads)
   )
-  genes <- rownames(counts)
+}
+
+# The dgCMatrix of rows `rows` and columns `cols` of the merged matrix of
+# `src`, from its i, p and x.
+merged_matrix <- function(src, parts, rows = NULL, cols = NULL) {
+  genes <- rownames(src$counts)
+  if (is.null(cols)) cols <- seq_len(merged_ncol(src))
   methods::new("dgCMatrix",
-    i = out$i, p = out$p, x = out$x,
-    Dim = c(if (is.null(rows)) nrow(counts) else length(rows), length(cols)),
+    i = parts$i, p = parts$p, x = parts$x,
+    Dim = c(if (is.null(rows)) nrow(src$counts) else length(rows), length(cols)),
     Dimnames = list(if (is.null(rows)) genes else genes[rows], src$cells[cols])
   )
 }
@@ -434,7 +445,12 @@ merged_pcs_lean <- function(seu, src, PCs) {
     verbose = FALSE
   )
   rm(scaled)
-  SeuratObject::Embeddings(pca)[, PCs, drop = FALSE]
+  pcs <- SeuratObject::Embeddings(pca)[, PCs, drop = FALSE]
+  rm(pca)
+  # Collect the scaled matrix now: the neighbour search that follows takes
+  # its memory in Rust, which R's collector does not see.
+  invisible(gc(verbose = FALSE))
+  pcs
 }
 
 # The merged object's "vst" variable features, as row indices of the merged
@@ -578,14 +594,17 @@ vst_info_supported <- function() {
 # NormalizeData(), on blocks of merged cells built one at a time, keeping
 # only those rows.
 normalise_rows <- function(src, rows, command, block = 2000L) {
-  # The counts of those rows, overwritten below with their normalised values.
-  norm <- merged_block(src, rows = rows)
-  p <- norm@p
-  # Take the values out of the matrix so `x` is their only reference and
-  # each block overwrites them in place, with no second vector of this size.
-  x <- norm@x
-  norm@x <- numeric(0)
-  n <- ncol(norm)
+  # The structure of those rows of the merged counts. R treats vectors from
+  # Rust as shared and would copy one on its first change, so the normalised
+  # values go in a vector of R's own, allocated once the counts' values are
+  # collected, which each block then fills in place.
+  parts <- merged_parts(src, rows = rows)
+  i <- parts$i
+  p <- parts$p
+  rm(parts)
+  invisible(gc(verbose = FALSE))
+  x <- numeric(length(i))
+  n <- merged_ncol(src)
   for (start in seq.int(1L, n, by = block)) {
     js <- start:min(n, start + block - 1L)
     # As NormalizeData.StdAssay() calls it on the counts layer.
@@ -602,8 +621,7 @@ normalise_rows <- function(src, rows, command, block = 2000L) {
     rm(part)
     invisible(gc(verbose = FALSE, full = FALSE))
   }
-  norm@x <- x
-  norm
+  merged_matrix(src, list(i = i, p = p, x = x), rows)
 }
 
 # Seurat's ScaleData() of every row of `norm`, as ScaleData.StdAssay() calls
