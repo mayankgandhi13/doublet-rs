@@ -94,13 +94,15 @@ fn rs_build_doublets(
     Ok(list!(i = indices, p = indptr, x = data))
 }
 
-/// The real cells followed by doublets of the given 1-based parents, i.e.
-/// the slots of cbind(counts, doublets), written by the core straight into
-/// new R vectors: neither the doublets nor the merged matrix exist twice.
+/// A block of the merged matrix cbind(counts, doublets) for the given
+/// 1-based doublet parents: its columns `cols` and, unless `rows` is NULL,
+/// its rows `rows` in that order (both 1-based). Written by the core
+/// straight into new R vectors, so the whole merged matrix never has to
+/// exist.
 /// @noRd
 #[extendr]
 #[allow(clippy::too_many_arguments)]
-fn rs_with_doublets(
+fn rs_merged_block(
     i: Robj,
     p: Robj,
     x: Robj,
@@ -108,15 +110,35 @@ fn rs_with_doublets(
     n_cells: i32,
     cell_a: Vec<i32>,
     cell_b: Vec<i32>,
+    cols: Vec<i32>,
+    rows: Robj,
     threads: i32,
 ) -> Result<List> {
     let expr = csc_view(&i, &p, &x, n_genes, n_cells)?;
     let pairs = parent_pairs(&cell_a, &cell_b)?;
+    let cols = cols
+        .iter()
+        .map(|&c| to_usize(c - 1, "cols"))
+        .collect::<Result<Vec<_>>>()?;
+    let rows = if rows.is_null() {
+        None
+    } else {
+        let rows = rows
+            .as_integer_slice()
+            .ok_or_else(|| fail("`rows` must be integer or NULL"))?;
+        Some(
+            rows.iter()
+                .map(|&r| to_usize(r - 1, "rows"))
+                .collect::<Result<Vec<_>>>()?,
+        )
+    };
     let threads = to_usize(threads, "threads")?;
-    let nnz = with_threads(threads, || doublet_rs::simulate::doublet_nnz(expr, &pairs))
-        .and_then(|r| r)
-        .map_err(fail)?;
-    let total = expr.nnz() + nnz.iter().sum::<usize>();
+    let nnz = with_threads(threads, || {
+        doublet_rs::simulate::merged_nnz(expr, &pairs, &cols, rows.as_deref())
+    })
+    .and_then(|r| r)
+    .map_err(fail)?;
+    let total = nnz.iter().sum::<usize>();
     if total > i32::MAX as usize {
         return Err(fail(format!(
             "the merged matrix would have {total} non-zeros, more than a dgCMatrix holds"
@@ -124,7 +146,7 @@ fn rs_with_doublets(
     }
 
     // R vectors, allocated here on R's thread and filled by the thread pool.
-    let mut out_p: Robj = Integers::new(expr.n_cols() + pairs.len() + 1).into();
+    let mut out_p: Robj = Integers::new(cols.len() + 1).into();
     let mut out_i: Robj = Integers::new(total).into();
     let mut out_x: Robj = Doubles::new(total).into();
     {
@@ -138,12 +160,46 @@ fn rs_with_doublets(
             .as_real_slice_mut()
             .ok_or_else(|| fail("double vector expected"))?;
         with_threads(threads, || {
-            doublet_rs::simulate::write_with_doublets(expr, &pairs, &nnz, indptr, indices, data)
+            doublet_rs::simulate::write_merged(
+                expr,
+                &pairs,
+                &cols,
+                rows.as_deref(),
+                &nnz,
+                indptr,
+                indices,
+                data,
+            )
         })
         .and_then(|r| r)
         .map_err(fail)?;
     }
     Ok(list!(i = out_i, p = out_p, x = out_x))
+}
+
+/// Number of non-zeros of each row of the merged matrix cbind(counts,
+/// doublets) for the given 1-based doublet parents.
+/// @noRd
+#[extendr]
+#[allow(clippy::too_many_arguments)]
+fn rs_merged_row_nnz(
+    i: Robj,
+    p: Robj,
+    x: Robj,
+    n_genes: i32,
+    n_cells: i32,
+    cell_a: Vec<i32>,
+    cell_b: Vec<i32>,
+    threads: i32,
+) -> Result<Vec<f64>> {
+    let expr = csc_view(&i, &p, &x, n_genes, n_cells)?;
+    let pairs = parent_pairs(&cell_a, &cell_b)?;
+    let nnz = with_threads(to_usize(threads, "threads")?, || {
+        doublet_rs::simulate::merged_row_nnz(expr, &pairs)
+    })
+    .and_then(|r| r)
+    .map_err(fail)?;
+    Ok(nnz.into_iter().map(|n| n as f64).collect())
 }
 
 /// k nearest neighbours of the first `n_real` rows, 1-based.
@@ -210,7 +266,8 @@ fn rs_pann_sweep(
 extendr_module! {
     mod doubletrs;
     fn rs_build_doublets;
-    fn rs_with_doublets;
+    fn rs_merged_block;
+    fn rs_merged_row_nnz;
     fn rs_find_neighbors;
     fn rs_compute_pann;
     fn rs_pann_sweep;

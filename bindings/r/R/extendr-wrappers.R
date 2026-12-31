@@ -11,11 +11,18 @@ NULL
 #' @noRd
 rs_build_doublets <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_build_doublets, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
 
-#' The real cells followed by doublets of the given 1-based parents, i.e.
-#' the slots of cbind(counts, doublets), written by the core straight into
-#' new R vectors: neither the doublets nor the merged matrix exist twice.
+#' A block of the merged matrix cbind(counts, doublets) for the given
+#' 1-based doublet parents: its columns `cols` and, unless `rows` is NULL,
+#' its rows `rows` in that order (both 1-based). Written by the core
+#' straight into new R vectors, so the whole merged matrix never has to
+#' exist.
 #' @noRd
-rs_with_doublets <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_with_doublets, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
+rs_merged_block <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, cols, rows, threads) .Call(wrap__rs_merged_block, i, p, x, n_genes, n_cells, cell_a, cell_b, cols, rows, threads)
+
+#' Number of non-zeros of each row of the merged matrix cbind(counts,
+#' doublets) for the given 1-based doublet parents.
+#' @noRd
+rs_merged_row_nnz <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, threads) .Call(wrap__rs_merged_row_nnz, i, p, x, n_genes, n_cells, cell_a, cell_b, threads)
 
 #' k nearest neighbours of the first `n_real` rows, 1-based.
 #' @noRd

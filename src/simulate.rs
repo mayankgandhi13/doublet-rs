@@ -92,48 +92,166 @@ pub fn build_doublets<I: SparseIndex>(
     CscMatrix::new(expr.n_rows(), pairs.len(), indptr, indices, data)
 }
 
-/// Number of non-zeros of each doublet column for `pairs`: the size of the
-/// union of the two parents' rows. With [`write_with_doublets`], sizes the
-/// buffers of the merged matrix.
-pub fn doublet_nnz<I: SparseIndex>(
+/// The rows a block of the merged matrix keeps, and where each goes.
+struct RowMap {
+    /// New row of each old row, or `usize::MAX` if it is dropped; `None`
+    /// keeps every row where it is.
+    new_row: Option<Vec<usize>>,
+    /// Whether kept rows stay in their order, so columns stay sorted.
+    in_order: bool,
+}
+
+impl RowMap {
+    fn new(n_rows: usize, rows: Option<&[usize]>) -> Result<Self> {
+        let Some(rows) = rows else {
+            return Ok(Self {
+                new_row: None,
+                in_order: true,
+            });
+        };
+        let mut new_row = vec![usize::MAX; n_rows];
+        for (k, &r) in rows.iter().enumerate() {
+            if r >= n_rows || new_row[r] != usize::MAX {
+                return Err(Error::InvalidArgument(format!(
+                    "row {r} is out of range or repeated"
+                )));
+            }
+            new_row[r] = k;
+        }
+        Ok(Self {
+            in_order: rows.windows(2).all(|w| w[0] < w[1]),
+            new_row: Some(new_row),
+        })
+    }
+
+    fn get(&self, row: usize) -> Option<usize> {
+        match &self.new_row {
+            None => Some(row),
+            Some(map) => Some(map[row]).filter(|&r| r != usize::MAX),
+        }
+    }
+}
+
+/// Calls `emit(row, value)` for each non-zero of column `col` of the merged
+/// matrix `cbind(expr, doublets(pairs))`, in row order: a real cell for
+/// `col < expr.n_cols()`, else the doublet `pairs[col - expr.n_cols()]`.
+fn merged_column<I: SparseIndex>(
     expr: CscView<'_, I>,
     pairs: &[(usize, usize)],
-) -> Result<Vec<usize>> {
+    col: usize,
+    mut emit: impl FnMut(I, f64),
+) {
+    if col < expr.n_cols() {
+        let (idx, vals) = expr.column(col);
+        idx.iter().zip(vals).for_each(|(&r, &v)| emit(r, v));
+    } else {
+        let (a, b) = pairs[col - expr.n_cols()];
+        merge_average(expr, a, b, emit);
+    }
+}
+
+fn check_block<I: SparseIndex>(
+    expr: CscView<'_, I>,
+    pairs: &[(usize, usize)],
+    cols: &[usize],
+) -> Result<()> {
     check_pairs(expr, pairs)?;
-    Ok(pairs
+    let n = expr.n_cols() + pairs.len();
+    if let Some(&c) = cols.iter().find(|&&c| c >= n) {
+        return Err(Error::InvalidArgument(format!(
+            "column {c} out of range for {n} merged cells"
+        )));
+    }
+    Ok(())
+}
+
+/// Number of non-zeros of each column of a block of the merged real +
+/// doublet matrix `cbind(expr, doublets(pairs))`: its columns `cols` and,
+/// unless `rows` is `None`, only its rows `rows` (0-based, in any order).
+/// Sizes the buffers [`write_merged`] fills.
+pub fn merged_nnz<I: SparseIndex>(
+    expr: CscView<'_, I>,
+    pairs: &[(usize, usize)],
+    cols: &[usize],
+    rows: Option<&[usize]>,
+) -> Result<Vec<usize>> {
+    check_block(expr, pairs, cols)?;
+    let map = RowMap::new(expr.n_rows(), rows)?;
+    Ok(cols
         .par_iter()
-        .map(|&(a, b)| {
+        .map(|&c| {
+            if map.new_row.is_none() && c < expr.n_cols() {
+                return expr.column(c).0.len();
+            }
             let mut n = 0;
-            merge_average(expr, a, b, |_, _| n += 1);
+            merged_column(expr, pairs, c, |r, _| {
+                if r.to_usize().and_then(|r| map.get(r)).is_some() {
+                    n += 1;
+                }
+            });
             n
         })
         .collect())
 }
 
-/// Writes `expr` followed by the doublets for `pairs`, i.e. the CSC slots of
-/// the genes × (cells + doublets) matrix `cbind(expr, doublets)`, straight
-/// into caller-owned buffers, so neither the doublet matrix nor the merged
-/// one is ever held twice. `nnz` is [`doublet_nnz`]'s result; `indptr`,
-/// `indices` and `data` must have exactly the merged matrix's lengths. The
-/// values are those of [`build_doublets`].
-pub fn write_with_doublets<I: SparseIndex>(
+/// Number of non-zeros of each row of the merged real + doublet matrix
+/// `cbind(expr, doublets(pairs))`, e.g. to split it into blocks of rows of
+/// similar size.
+pub fn merged_row_nnz<I: SparseIndex>(
     expr: CscView<'_, I>,
     pairs: &[(usize, usize)],
+) -> Result<Vec<usize>> {
+    check_pairs(expr, pairs)?;
+    let n_rows = expr.n_rows();
+    Ok((0..expr.n_cols() + pairs.len())
+        .into_par_iter()
+        .fold(
+            || vec![0usize; n_rows],
+            |mut counts, c| {
+                merged_column(expr, pairs, c, |r, _| {
+                    if let Some(r) = r.to_usize() {
+                        counts[r] += 1;
+                    }
+                });
+                counts
+            },
+        )
+        .reduce(
+            || vec![0usize; n_rows],
+            |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+                a
+            },
+        ))
+}
+
+/// Writes the CSC slots of a block of the merged real + doublet matrix
+/// `cbind(expr, doublets(pairs))[rows, cols]` (all rows if `rows` is
+/// `None`) straight into caller-owned buffers, so the block is never held
+/// twice and the whole merged matrix never has to exist. `nnz` is
+/// [`merged_nnz`]'s result for the same block; the buffers must have exactly
+/// the block's lengths. Doublet values are those of [`build_doublets`].
+#[allow(clippy::too_many_arguments)]
+pub fn write_merged<I: SparseIndex>(
+    expr: CscView<'_, I>,
+    pairs: &[(usize, usize)],
+    cols: &[usize],
+    rows: Option<&[usize]>,
     nnz: &[usize],
     indptr: &mut [I],
     indices: &mut [I],
     data: &mut [f64],
 ) -> Result<()> {
-    check_pairs(expr, pairs)?;
-    let real_nnz = expr.nnz();
-    let total = real_nnz + nnz.iter().sum::<usize>();
-    if nnz.len() != pairs.len()
-        || indptr.len() != expr.n_cols() + pairs.len() + 1
+    check_block(expr, pairs, cols)?;
+    let map = RowMap::new(expr.n_rows(), rows)?;
+    let total = nnz.iter().sum::<usize>();
+    if nnz.len() != cols.len()
+        || indptr.len() != cols.len() + 1
         || indices.len() != total
         || data.len() != total
     {
         return Err(Error::InvalidArgument(
-            "buffers do not match the merged matrix".into(),
+            "buffers do not match the merged block".into(),
         ));
     }
     let to_index = |n: usize| {
@@ -143,22 +261,16 @@ pub fn write_with_doublets<I: SparseIndex>(
             ))
         })
     };
-
-    // Real cells: their slots as they are.
-    let (real_idx, doublet_idx) = indices.split_at_mut(real_nnz);
-    let (real_data, doublet_data) = data.split_at_mut(real_nnz);
-    real_idx.copy_from_slice(expr.indices());
-    real_data.copy_from_slice(expr.data());
-    indptr[..=expr.n_cols()].copy_from_slice(expr.indptr());
-    let mut end = real_nnz;
-    for (slot, &n) in indptr[expr.n_cols() + 1..].iter_mut().zip(nnz) {
+    let mut end = 0;
+    indptr[0] = to_index(0)?;
+    for (slot, &n) in indptr[1..].iter_mut().zip(nnz) {
         end += n;
         *slot = to_index(end)?;
     }
 
-    // Doublets: one disjoint piece of the buffers per column, in parallel.
-    let mut pieces = Vec::with_capacity(pairs.len());
-    let (mut idx_rest, mut data_rest) = (doublet_idx, doublet_data);
+    // One disjoint piece of the buffers per column, filled in parallel.
+    let mut pieces = Vec::with_capacity(cols.len());
+    let (mut idx_rest, mut data_rest) = (indices, data);
     for &n in nnz {
         let (idx, idx_tail) = idx_rest.split_at_mut(n);
         let (vals, data_tail) = data_rest.split_at_mut(n);
@@ -168,23 +280,40 @@ pub fn write_with_doublets<I: SparseIndex>(
     }
     pieces
         .into_par_iter()
-        .zip(pairs.par_iter())
-        .try_for_each(|((idx, vals), &(a, b))| {
+        .zip(cols.par_iter())
+        .try_for_each(|((idx, vals), &c)| {
             let mut k = 0;
-            let mut overflow = false;
-            merge_average(expr, a, b, |row, value| {
+            let mut fault = None;
+            merged_column(expr, pairs, c, |r, v| {
+                let Some(new) = r.to_usize().and_then(|r| map.get(r)) else {
+                    return;
+                };
                 if k < idx.len() {
-                    idx[k] = row;
-                    vals[k] = value;
+                    match I::from_usize(new) {
+                        Some(new) => idx[k] = new,
+                        None => fault = Some("row index does not fit the index type"),
+                    }
+                    vals[k] = v;
                 } else {
-                    overflow = true;
+                    fault = Some("`nnz` does not match the block");
                 }
                 k += 1;
             });
-            if overflow || k != idx.len() {
-                return Err(Error::InvalidArgument(
-                    "`nnz` does not match the doublets".into(),
-                ));
+            if k != idx.len() {
+                fault = Some("`nnz` does not match the block");
+            }
+            if let Some(msg) = fault {
+                return Err(Error::InvalidArgument(msg.into()));
+            }
+            if !map.in_order {
+                // Rows were reordered: sort the column by its new rows.
+                let mut entries: Vec<(I, f64)> =
+                    idx.iter().copied().zip(vals.iter().copied()).collect();
+                entries.sort_unstable_by_key(|e| e.0);
+                for (k, (r, v)) in entries.into_iter().enumerate() {
+                    idx[k] = r;
+                    vals[k] = v;
+                }
             }
             Ok(())
         })
@@ -306,7 +435,7 @@ mod tests {
     }
 
     fn dense_col<T: SparseIndex>(m: &CscMatrix<T>, c: usize) -> Vec<f64> {
-        (0..3).map(|r| m.view().get(r, c)).collect()
+        (0..m.view().n_rows()).map(|r| m.view().get(r, c)).collect()
     }
 
     #[test]
@@ -372,42 +501,80 @@ mod tests {
         }
     }
 
-    #[test]
-    fn write_with_doublets_is_cbind_of_real_and_doublets() {
-        let pairs = [(0, 1), (0, 2), (1, 1), (2, 2), (1, 0)];
-        let doublets = build_doublets(toy(), &pairs).unwrap();
-        let nnz = doublet_nnz(toy(), &pairs).unwrap();
-        let total = X.len() + nnz.iter().sum::<usize>();
+    fn merged_block(
+        pairs: &[(usize, usize)],
+        cols: &[usize],
+        rows: Option<&[usize]>,
+    ) -> Result<CscMatrix<i32>> {
+        let nnz = merged_nnz(toy(), pairs, cols, rows)?;
+        let total = nnz.iter().sum::<usize>();
         let (mut p, mut i, mut x) = (
-            vec![0i32; 3 + pairs.len() + 1],
+            vec![0i32; cols.len() + 1],
             vec![0i32; total],
             vec![0.0; total],
         );
-        write_with_doublets(toy(), &pairs, &nnz, &mut p, &mut i, &mut x).unwrap();
-        let merged = CscMatrix::new(3, 3 + pairs.len(), p, i, x).unwrap();
-        for c in 0..3 {
-            assert_eq!(
-                dense_col(&merged, c),
-                (0..3).map(|r| toy().get(r, c)).collect::<Vec<_>>()
-            );
+        write_merged(toy(), pairs, cols, rows, &nnz, &mut p, &mut i, &mut x)?;
+        CscMatrix::new(rows.map_or(3, <[usize]>::len), cols.len(), p, i, x)
+    }
+
+    #[test]
+    fn merged_blocks_are_blocks_of_cbind_of_real_and_doublets() {
+        let pairs = [(0, 1), (0, 2), (1, 1), (2, 2), (1, 0)];
+        let doublets = build_doublets(toy(), &pairs).unwrap();
+        let column = |c: usize| -> Vec<f64> {
+            if c < 3 {
+                (0..3).map(|r| toy().get(r, c)).collect()
+            } else {
+                dense_col(&doublets, c - 3)
+            }
+        };
+        let all: Vec<usize> = (0..3 + pairs.len()).collect();
+        let merged = merged_block(&pairs, &all, None).unwrap();
+        for &c in &all {
+            assert_eq!(dense_col(&merged, c), column(c));
         }
-        for c in 0..pairs.len() {
-            assert_eq!(dense_col(&merged, 3 + c), dense_col(&doublets, c));
-        }
-        let (_, d_idx, d_val) = doublets.into_parts();
-        let (_, m_idx, m_val) = merged.into_parts();
+        // Real cells keep their slots and doublets are build_doublets()'s.
+        let (_, d_idx, d_val) = doublets.clone().into_parts();
+        let (m_p, m_idx, m_val) = merged.into_parts();
+        assert_eq!(&m_p[..4], &P[..]);
+        assert_eq!(&m_idx[..X.len()], &I[..]);
         assert_eq!(&m_idx[X.len()..], &d_idx[..]);
         assert_eq!(&m_val[X.len()..], &d_val[..]);
 
-        let mut short = vec![0.0; total - 1];
-        let mut i2 = vec![0i32; total];
-        let mut p2 = vec![0i32; 3 + pairs.len() + 1];
-        assert!(write_with_doublets(toy(), &pairs, &nnz, &mut p2, &mut i2, &mut short).is_err());
+        // Any columns, and any rows in any order.
+        let cols = [7, 0, 3, 3, 1];
+        for rows in [vec![2, 0], vec![0, 2], vec![1], vec![]] {
+            let block = merged_block(&pairs, &cols, Some(&rows)).unwrap();
+            for (k, &c) in cols.iter().enumerate() {
+                let want: Vec<f64> = rows.iter().map(|&r| column(c)[r]).collect();
+                assert_eq!(dense_col(&block, k), want);
+                let (idx, _) = block.view().column(k);
+                assert!(idx.windows(2).all(|w| w[0] < w[1]));
+            }
+        }
+
+        let row_nnz = merged_row_nnz(toy(), &pairs).unwrap();
+        let want: Vec<usize> = (0..3)
+            .map(|r| all.iter().filter(|&&c| column(c)[r] != 0.0).count())
+            .collect();
+        assert_eq!(row_nnz, want);
+
+        assert!(merged_block(&pairs, &[8], None).is_err());
+        assert!(merged_block(&pairs, &[0], Some(&[3])).is_err());
+        assert!(merged_block(&pairs, &[0], Some(&[1, 1])).is_err());
+        let nnz = merged_nnz(toy(), &pairs, &all, None).unwrap();
+        let total = nnz.iter().sum::<usize>();
+        let (mut p, mut i, mut x) = (
+            vec![0i32; all.len() + 1],
+            vec![0i32; total],
+            vec![0.0; total - 1],
+        );
+        assert!(write_merged(toy(), &pairs, &all, None, &nnz, &mut p, &mut i, &mut x).is_err());
         let mut wrong = nnz.clone();
         wrong[0] += 1;
         wrong[1] -= 1;
-        let mut x3 = vec![0.0; total];
-        assert!(write_with_doublets(toy(), &pairs, &wrong, &mut p2, &mut i2, &mut x3).is_err());
+        let mut x = vec![0.0; total];
+        assert!(write_merged(toy(), &pairs, &all, None, &wrong, &mut p, &mut i, &mut x).is_err());
     }
 
     #[test]

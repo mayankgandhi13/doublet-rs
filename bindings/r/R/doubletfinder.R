@@ -64,7 +64,7 @@ doubletFinder <- function(seu, PCs, pN = 0.25, pK, nExp, reuse.pANN = NULL,
   }
   n_real <- length(real.cells)
   n_doublets <- round(n_real / (1 - pN) - n_real)
-  pcs <- merged_pcs(seu, merged_box(data, n_doublets, threads), PCs, sct)
+  pcs <- merged_pcs(seu, merged_source(data, n_doublets, threads), PCs, sct)
   k <- round(nrow(pcs) * pK)
   pann <- unname(compute_pann(pcs, n_real, k, threads = threads))
 
@@ -118,7 +118,7 @@ paramSweep <- function(seu, PCs = 1:10, sct = FALSE, num.cores = 1,
   sweep <- list()
   for (n in seq_along(pN)) {
     n_doublets <- round(n_real / (1 - pN[n]) - n_real)
-    pcs <- merged_pcs(seu, merged_box(data, n_doublets, threads), PCs, sct)
+    pcs <- merged_pcs(seu, merged_source(data, n_doublets, threads), PCs, sct)
     ks <- round(nrow(pcs) * pK)
     pann <- rs_pann_sweep(as_pcs(pcs), n_real, as.integer(ks), as_threads(threads))
     for (j in seq_along(pK)) {
@@ -261,51 +261,77 @@ seurat_counts <- function(seu) {
   SeuratObject::LayerData(seu, assay = "RNA", layer = "counts")
 }
 
-# Real cells followed by `n_doublets` artificial doublets, drawn with the
-# same R random number calls as DoubletFinder.
-with_doublets <- function(data, n_doublets, threads) {
+# The real cells followed by `n_doublets` artificial doublets, drawn with the
+# same R random number calls as DoubletFinder, kept as the counts and each
+# doublet's two parents. merged_block() builds any block of the merged matrix
+# from these on demand, so the merged matrix (larger than the counts) never
+# has to exist whole: the lean path only ever needs blocks of it.
+merged_source <- function(data, n_doublets, threads) {
   data <- as_dgc(data)
   cell_a <- sample.int(ncol(data), n_doublets, replace = TRUE)
   cell_b <- sample.int(ncol(data), n_doublets, replace = TRUE)
-  # cbind(data, build_doublets(...)), written by the core into one set of
-  # slots: the doublets never exist apart from the merged matrix.
-  out <- rs_with_doublets(
-    data@i, data@p, data@x, nrow(data), ncol(data),
-    as.integer(cell_a), as.integer(cell_b), as_threads(threads)
+  list(
+    counts = data,
+    cell_a = as.integer(cell_a),
+    cell_b = as.integer(cell_b),
+    threads = threads,
+    cells = c(colnames(data) %||% rep("", ncol(data)), paste0("X", seq_len(n_doublets)))
   )
-  cells <- colnames(data) %||% rep("", ncol(data))
+}
+
+# A merged matrix that is already built, as a source.
+as_source <- function(merged) {
+  merged <- as_dgc(merged)
+  list(
+    counts = merged, cell_a = integer(0), cell_b = integer(0), threads = 1L,
+    cells = colnames(merged) %||% rep("", ncol(merged))
+  )
+}
+
+merged_ncol <- function(src) ncol(src$counts) + length(src$cell_a)
+
+# Contiguous blocks of the merged matrix's rows with about `max_nnz`
+# non-zeros each (at least one row), so blocks of genes are of similar size
+# however unevenly genes are expressed. 2^26 non-zeros take 768 MB.
+row_blocks <- function(src, max_nnz) {
+  counts <- src$counts
+  nnz <- rs_merged_row_nnz(
+    counts@i, counts@p, counts@x, nrow(counts), ncol(counts),
+    src$cell_a, src$cell_b, as_threads(src$threads)
+  )
+  unname(split(seq_along(nnz), (cumsum(nnz) - nnz) %/% max_nnz))
+}
+
+# merged[rows, cols] of the merged matrix of `src`, as cbind(counts,
+# doublets)[rows, cols] would give it (all rows or columns when NULL; rows in
+# any order). Written by the core straight into the matrix's slots.
+merged_block <- function(src, rows = NULL, cols = NULL) {
+  counts <- src$counts
+  cols <- if (is.null(cols)) seq_len(merged_ncol(src)) else as.integer(cols)
+  if (!is.null(rows)) rows <- as.integer(rows)
+  out <- rs_merged_block(
+    counts@i, counts@p, counts@x, nrow(counts), ncol(counts),
+    src$cell_a, src$cell_b, cols, rows, as_threads(src$threads)
+  )
+  genes <- rownames(counts)
   methods::new("dgCMatrix",
     i = out$i, p = out$p, x = out$x,
-    Dim = c(nrow(data), ncol(data) + as.integer(n_doublets)),
-    Dimnames = list(rownames(data), c(cells, paste0("X", seq_len(n_doublets))))
+    Dim = c(if (is.null(rows)) nrow(counts) else length(rows), length(cols)),
+    Dimnames = list(if (is.null(rows)) genes else genes[rows], src$cells[cols])
   )
 }
 
-# The merged counts of with_doublets() in a box, as `box$counts`.
-#
-# merged_pcs() takes this box rather than the matrix, so it can free the
-# matrix midway by removing it from the box: R keeps a function argument's
-# value alive until the call returns.
-merged_box <- function(data, n_doublets, threads) {
-  box <- new.env(parent = emptyenv())
-  box$counts <- with_doublets(data, n_doublets, threads)
-  # The doublets and their copies are garbage now; R would keep them (2 GiB
-  # at 100,000 cells) until well into the preprocessing.
-  invisible(gc(verbose = FALSE))
-  box
-}
-
-# Preprocesses the merged real + artificial counts in `box` (from
-# merged_box()) with the parameters used on `seu`, as DoubletFinder does, and
+# Preprocesses the merged real + artificial counts of `src` (from
+# merged_source()) with the parameters used on `seu`, as DoubletFinder does, and
 # returns cells x PCs. Takes the lean path (merged_pcs_lean()) whenever it
 # gives the same result as Seurat's, which covers the standard LogNormalize /
 # vst / ScaleData / RunPCA workflow; options(doubletrs.lean = FALSE) forces
 # the full Seurat path.
-merged_pcs <- function(seu, box, PCs, sct) {
-  if (!sct && isTRUE(getOption("doubletrs.lean", TRUE)) && lean_supported(seu, box$counts)) {
-    return(merged_pcs_lean(seu, box, PCs))
+merged_pcs <- function(seu, src, PCs, sct) {
+  if (!sct && isTRUE(getOption("doubletrs.lean", TRUE)) && lean_supported(seu, src$counts)) {
+    return(merged_pcs_lean(seu, src, PCs))
   }
-  merged_pcs_seurat(seu, box, PCs, sct)
+  merged_pcs_seurat(seu, src, PCs, sct)
 }
 
 # Seurat commands the merged preprocessing replays, with their recorded
@@ -365,23 +391,19 @@ seurat_5_6 <- function() utils::packageVersion("Seurat") >= "5.6.0"
 #     does after PrepDR5(), so the random number stream afterwards is the same.
 # Each step calls the same Seurat method, with the same arguments, that the
 # Seurat path reaches, so results are identical on every Seurat version.
-merged_pcs_lean <- function(seu, box, PCs) {
+merged_pcs_lean <- function(seu, src, PCs) {
   cmd <- merged_commands(seu)
-  counts <- box$counts
-  rm("counts", envir = box)
-
   features <- cmd$scale$features
   rows <- if (length(features)) {
-    match(features, rownames(counts))
+    match(features, rownames(src$counts))
   } else {
     # As Seurat: ScaleData() and RunPCA() fall back to the merged object's
     # variable features.
-    variable_rows(counts, cmd$variable)
+    variable_rows(src, cmd$variable)
   }
   rows <- rows[!is.na(rows)]
 
-  norm <- normalise_rows(counts, rows, cmd$normalize)
-  rm(counts)
+  norm <- normalise_rows(src, rows, cmd$normalize)
   invisible(gc(verbose = FALSE))
   scaled <- scale_rows(norm, cmd$scale)
   rm(norm)
@@ -404,12 +426,26 @@ merged_pcs_lean <- function(seu, box, PCs) {
   SeuratObject::Embeddings(pca)[, PCs, drop = FALSE]
 }
 
-# The merged object's "vst" variable features, as row indices of `counts` in
-# rank order. Seurat 5.6 and later compute them straight from the sparse
-# counts, so call FindVariableFeatures.StdAssay()'s code on them; earlier
-# versions transpose all the counts, so use vst_rows().
-variable_rows <- function(counts, command) {
-  if (!seurat_5_6()) return(vst_rows(counts, command))
+# The merged object's "vst" variable features, as row indices of the merged
+# matrix of `src` in rank order. Before Seurat 5.6, see vst_rows(); from 5.6,
+# vst_info() gives them on blocks of genes when it can.
+variable_rows <- function(src, command) {
+  if (!seurat_5_6()) return(vst_rows(src, command))
+  if (vst_info_supported()) {
+    info <- vst_info(src, command)
+  } else {
+    info <- vst_info_whole(merged_block(src), command)
+  }
+  # As VariableFeatures(): variable features by rank.
+  rows <- which(info$variable)
+  utils::head(rows[order(info$rank[rows])], command$nfeatures)
+}
+
+# The variable feature info FindVariableFeatures.StdAssay() computes for
+# "vst" on the whole merged `counts`: its own code, with the arguments
+# FindVariableFeatures.Seurat() passes it, its own span and clip, and the
+# method it picks for the counts layer.
+vst_info_whole <- function(counts, command) {
   # As FindVariableFeatures.StdAssay() for selection.method "vst": the
   # arguments FindVariableFeatures.Seurat() passes it, with its own span and
   # clip, to the method it picks for the counts layer.
@@ -435,26 +471,114 @@ variable_rows <- function(counts, command) {
     mean.cutoff = command$mean.cutoff,
     dispersion.cutoff = command$dispersion.cutoff
   )
-  # As VariableFeatures(): variable features by rank.
-  rows <- which(info$variable)
-  utils::head(rows[order(info$rank[rows])], command$nfeatures)
+  info
 }
 
-# The normalised values of rows `rows` of `counts`, as NormalizeData() gives
-# them for the merged object: Seurat's own NormalizeData(), on blocks of
-# cells, keeping only those rows.
-normalise_rows <- function(counts, rows, command, block = 2000L) {
-  norm <- counts[rows, , drop = FALSE]
+# What vst_info_whole() gives, from blocks of genes of the merged matrix built
+# one at a time. This is VST.dgCMatrix() and .FindVariableFeaturesVSTInfo()
+# (Seurat 5.6 and later) as FindVariableFeatures.StdAssay() calls them, with
+# its own span and clip: Seurat's C++ row statistics treat each gene on its
+# own, so calling them on blocks of genes gives exactly the same numbers, and
+# the loess fit and ranking are the same R code on the same numbers.
+vst_info <- function(src, command, max_nnz = 2^26) {
+  defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
+  span <- eval(defaults$span)
+  clip <- eval(defaults$clip)
+  nselect <- command$nfeatures
+  row_mean_var <- seurat_internal("SparseRowMeanVarLegacy")
+  row_var_std <- seurat_internal("SparseRowVarStd")
+  row_var_std_rows <- seurat_internal("SparseRowVarStdLegacyRows")
+  nthreads <- seurat_internal("getThreads")(verbose = FALSE)
+
+  n_genes <- nrow(src$counts)
+  n_cells <- merged_ncol(src)
+  blocks <- row_blocks(src, max_nnz)
+  mean <- variance <- numeric(n_genes)
+  for (b in blocks) {
+    m <- merged_block(src, rows = b)
+    mv <- row_mean_var(
+      x = m@x, i = m@i, p = m@p, rows = nrow(m), cols = ncol(m),
+      display_progress = FALSE
+    )
+    mean[b] <- mv$mean
+    variance[b] <- mv$variance
+    rm(m, mv)
+    invisible(gc(verbose = FALSE))
+  }
+  hvf.info <- data.frame(mean = mean, variance = variance)
+  rownames(hvf.info) <- rownames(src$counts)
+  if (is.null(clip) || identical(clip, "auto")) clip <- sqrt(n_cells)
+  hvf.info$variance.expected <- 0
+  not.const <- hvf.info$variance > 0
+  fit <- stats::loess(
+    formula = log10(x = variance) ~ log10(x = mean),
+    data = hvf.info[not.const, ], span = span
+  )
+  hvf.info$variance.expected[not.const] <- 10^fit$fitted
+  sd <- sqrt(hvf.info$variance.expected)
+  standardized <- numeric(n_genes)
+  for (b in blocks) {
+    m <- merged_block(src, rows = b)
+    standardized[b] <- row_var_std(
+      x = m@x, i = m@i, p = m@p, mu = mean[b], sd = sd[b],
+      rows = nrow(m), cols = ncol(m), vmax = clip, nthreads = nthreads,
+      display_progress = FALSE
+    )
+    rm(m)
+    invisible(gc(verbose = FALSE))
+  }
+  if (!is.null(nselect)) {
+    nselect <- min(as.integer(nselect), n_genes)
+    candidates <- seurat_internal(".VSTLegacyRankCandidates")(scores = standardized, nselect = nselect)
+    if (length(candidates) > 0) {
+      m <- merged_block(src, rows = candidates)
+      standardized[candidates] <- row_var_std_rows(
+        x = m@x, i = m@i, p = m@p, mu = mean[candidates], sd = sd[candidates],
+        vmax = clip, rows = nrow(m), cols = ncol(m),
+        rows_use = seq_along(candidates) - 1L, nthreads = nthreads,
+        display_progress = FALSE
+      )
+    }
+  }
+  hvf.info$variance.standardized <- standardized
+  hvf.info$variable <- FALSE
+  hvf.info$rank <- NA
+  vf <- utils::head(order(hvf.info$variance.standardized, decreasing = TRUE), n = nselect)
+  hvf.info$variable[vf] <- TRUE
+  hvf.info$rank[vf] <- seq_along(vf)
+  hvf.info
+}
+
+# vst_info() calls these Seurat internals; the selection must also reach
+# VST.dgCMatrix() as it does in Seurat 6.0.
+vst_info_supported <- function() {
+  all(vapply(
+    c(
+      "FindVariableFeatures.StdAssay", "FindVariableFeatures.default", "VST.dgCMatrix",
+      ".FindVariableFeaturesVSTInfo", "SparseRowMeanVarLegacy", "SparseRowVarStd",
+      "SparseRowVarStdLegacyRows", ".VSTLegacyRankCandidates", "getThreads"
+    ),
+    exists, logical(1), envir = asNamespace("Seurat"), inherits = FALSE
+  ))
+}
+
+# The normalised values of rows `rows` of the merged matrix of `src`, as
+# NormalizeData() gives them for the merged object: Seurat's own
+# NormalizeData(), on blocks of merged cells built one at a time, keeping
+# only those rows.
+normalise_rows <- function(src, rows, command, block = 2000L) {
+  # The counts of those rows, overwritten below with their normalised values.
+  norm <- merged_block(src, rows = rows)
   p <- norm@p
   # Take the values out of the matrix so `x` is their only reference and
   # each block overwrites them in place, with no second vector of this size.
   x <- norm@x
   norm@x <- numeric(0)
-  n <- ncol(counts)
+  n <- ncol(norm)
   for (start in seq.int(1L, n, by = block)) {
     js <- start:min(n, start + block - 1L)
     # As NormalizeData.StdAssay() calls it on the counts layer.
-    part <- Seurat::NormalizeData(counts[, js, drop = FALSE],
+    part <- Seurat::NormalizeData(merged_block(src, cols = js),
       normalization.method = command$normalization.method,
       scale.factor = command$scale.factor,
       margin = command$margin, verbose = FALSE
@@ -473,8 +597,10 @@ normalise_rows <- function(counts, rows, command, block = 2000L) {
 
 # Seurat's ScaleData() of every row of `norm`, as ScaleData.StdAssay() calls
 # it, on blocks of features so only one block's working copies exist at a
-# time.
-scale_rows <- function(norm, command, block = 250L) {
+# time. ScaleData() keeps a few dense copies of its block, so blocks hold
+# about 64 MB (40 features at 200,000 cells): the scaled matrix and `norm`
+# are already in memory.
+scale_rows <- function(norm, command, block = max(10L, min(250L, 2^23 %/% max(1L, ncol(norm))))) {
   features <- rownames(norm)
   scaled <- matrix(0, nrow(norm), ncol(norm), dimnames = list(features, colnames(norm)))
   for (start in seq.int(1L, length(features), by = block)) {
@@ -488,7 +614,7 @@ scale_rows <- function(norm, command, block = 250L) {
       block.size = command$block.size,
       min.cells.to.block = command$min.cells.to.block, verbose = FALSE
     )
-    invisible(gc(verbose = FALSE, full = FALSE))
+    invisible(gc(verbose = FALSE))
   }
   scaled
 }
@@ -510,7 +636,8 @@ vst_rows_supported <- function() {
 seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inherits = FALSE)
 
 # The merged object's "vst" variable features in Seurat before 5.6, as row
-# indices of `counts` in rank order, without transposing all the counts.
+# indices of the merged matrix of `src` in rank order, without transposing
+# all the counts or building the whole merged matrix.
 #
 # This is Seurat's VST.dgCMatrix(), as FindVariableFeatures.StdAssay() calls
 # it: the span and clip that reach it are StdAssay's own `span` and `clip`
@@ -519,7 +646,7 @@ seurat_internal <- function(name) get(name, envir = asNamespace("Seurat"), inher
 # them on blocks of genes gives exactly the same numbers. They are Seurat's
 # own compiled functions, not a copy, so the floating point matches on every
 # platform.
-vst_rows <- function(counts, command, block = 1000L) {
+vst_rows <- function(src, command, max_nnz = 2^26) {
   defaults <- formals(seurat_internal("FindVariableFeatures.StdAssay"))
   span <- eval(defaults$span)
   clip <- eval(defaults$clip)
@@ -527,12 +654,15 @@ vst_rows <- function(counts, command, block = 1000L) {
 
   row_var <- seurat_internal("SparseRowVar2")
   row_var_std <- seurat_internal("SparseRowVarStd")
-  n_genes <- nrow(counts)
-  mean <- Matrix::rowMeans(counts)
-  blocks <- split(seq_len(n_genes), ceiling(seq_len(n_genes) / block))
-  variance <- numeric(n_genes)
+  n_genes <- nrow(src$counts)
+  blocks <- row_blocks(src, max_nnz)
+  mean <- variance <- numeric(n_genes)
   for (b in blocks) {
-    variance[b] <- row_var(counts[b, , drop = FALSE], mean[b], FALSE)
+    m <- merged_block(src, rows = b)
+    mean[b] <- Matrix::rowMeans(m)
+    variance[b] <- row_var(m, mean[b], FALSE)
+    rm(m)
+    invisible(gc(verbose = FALSE))
   }
   expected <- numeric(n_genes)
   not_const <- variance > 0
@@ -540,10 +670,11 @@ vst_rows <- function(counts, command, block = 1000L) {
   fit <- stats::loess(log10(variance) ~ log10(mean), data = info[not_const, , drop = TRUE], span = span)
   expected[not_const] <- 10^fit$fitted
   sd <- sqrt(expected)
-  vmax <- clip %||% sqrt(ncol(counts))
+  vmax <- clip %||% sqrt(merged_ncol(src))
   standardized <- numeric(n_genes)
   for (b in blocks) {
-    standardized[b] <- row_var_std(counts[b, , drop = FALSE], mean[b], sd[b], vmax, FALSE)
+    standardized[b] <- row_var_std(merged_block(src, rows = b), mean[b], sd[b], vmax, FALSE)
+    invisible(gc(verbose = FALSE))
   }
   utils::head(order(standardized, decreasing = TRUE), nselect)
 }
@@ -565,10 +696,9 @@ find_variable_features <- function(m, command) {
 
 # DoubletFinder's merged preprocessing, run through Seurat as DoubletFinder
 # runs it.
-merged_pcs_seurat <- function(seu, box, PCs, sct) {
+merged_pcs_seurat <- function(seu, src, PCs, sct) {
   cmd <- seu@commands
-  m <- SeuratObject::CreateSeuratObject(counts = box$counts)
-  rm("counts", envir = box)
+  m <- SeuratObject::CreateSeuratObject(counts = merged_block(src))
   if (sct) {
     m <- Seurat::SCTransform(m, verbose = FALSE)
     m <- Seurat::RunPCA(m, npcs = length(PCs), verbose = FALSE)

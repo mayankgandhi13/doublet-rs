@@ -3,13 +3,6 @@ skip_if_not_installed("SeuratObject")
 
 seu <- SeuratObject::pbmc_small
 
-# merged_pcs() takes the merged counts in a box.
-boxed <- function(counts) {
-  box <- new.env(parent = emptyenv())
-  box$counts <- counts
-  box
-}
-
 # Everything doubletFinder() does, written in plain R the way DoubletFinder
 # does it (arithmetic doublets, dense distance matrix, sorting), using the
 # same random draws.
@@ -22,7 +15,7 @@ reference_pann <- function(seu, PCs, pN, pK, seed) {
   cells2 <- sample(colnames(data), n_doublets, replace = TRUE)
   doublets <- (data[, cells1] + data[, cells2]) / 2
   colnames(doublets) <- paste0("X", seq_len(n_doublets))
-  pcs <- doubletrs:::merged_pcs(seu, boxed(cbind(data, doublets)), PCs, sct = FALSE)
+  pcs <- doubletrs:::merged_pcs(seu, doubletrs:::as_source(cbind(data, doublets)), PCs, sct = FALSE)
   k <- round(nrow(pcs) * pK)
   d <- as.matrix(stats::dist(pcs))
   vapply(seq_len(n_real), function(i) {
@@ -47,15 +40,15 @@ test_that("doubletFinder() matches a plain-R DoubletFinder computation exactly",
 pcs_both_ways <- function(seu, PCs) {
   set.seed(5)
   data <- doubletrs:::seurat_counts(seu)
-  merged <- doubletrs:::with_doublets(data, round(ncol(data) / 3), 2L)
+  src <- doubletrs:::merged_source(data, round(ncol(data) / 3), 2L)
   run <- function(lean) {
     old <- options(doubletrs.lean = lean)
     on.exit(options(old))
     set.seed(1)
-    pcs <- doubletrs:::merged_pcs(seu, boxed(merged), PCs, sct = FALSE)
+    pcs <- doubletrs:::merged_pcs(seu, src, PCs, sct = FALSE)
     list(pcs = pcs, next_draw = stats::runif(1))
   }
-  list(lean = run(TRUE), full = run(FALSE), supported = doubletrs:::lean_supported(seu, merged))
+  list(lean = run(TRUE), full = run(FALSE), supported = doubletrs:::lean_supported(seu, src$counts))
 }
 
 seurat5 <- function(selection.method = "vst") {
@@ -72,18 +65,34 @@ test_that("seurat_counts() gives LayerData()'s counts", {
   expect_identical(doubletrs:::seurat_counts(seu), SeuratObject::LayerData(seu, layer = "counts"))
 })
 
-test_that("with_doublets() is cbind() of the counts and their doublets", {
+test_that("merged_block() gives blocks of cbind() of the counts and their doublets", {
   counts <- doubletrs:::seurat_counts(seu)
   for (threads in c(1L, 2L)) {
     set.seed(3)
-    merged <- doubletrs:::with_doublets(counts, 50L, threads)
+    src <- doubletrs:::merged_source(counts, 50L, threads)
     set.seed(3)
     cell_a <- sample.int(ncol(counts), 50L, replace = TRUE)
     cell_b <- sample.int(ncol(counts), 50L, replace = TRUE)
     doublets <- doubletrs:::build_doublets(counts, cell_a, cell_b, threads)
     colnames(doublets) <- paste0("X", seq_len(50L))
-    expect_identical(merged, cbind(counts, doublets))
-    expect_true(methods::validObject(merged))
+    merged <- cbind(counts, doublets)
+    whole <- doubletrs:::merged_block(src)
+    expect_identical(whole, merged)
+    expect_true(methods::validObject(whole))
+    rows <- c(200L, 3L, 57L, 4L)
+    cols <- c(125L, 1L, 80L, 81L, 130L, 2L)
+    expect_identical(doubletrs:::merged_block(src, rows = rows), merged[rows, ])
+    expect_identical(doubletrs:::merged_block(src, cols = cols), merged[, cols])
+    expect_identical(doubletrs:::merged_block(src, rows = rows, cols = cols), merged[rows, cols])
+    expect_identical(doubletrs:::merged_block(src, rows = 5:9), merged[5:9, ])
+    expect_identical(
+      doubletrs:::rs_merged_row_nnz(counts@i, counts@p, counts@x, nrow(counts), ncol(counts),
+                                    src$cell_a, src$cell_b, threads),
+      as.numeric(Matrix::rowSums(merged != 0))
+    )
+    blocks <- doubletrs:::row_blocks(src, 500)
+    expect_identical(unlist(blocks), seq_len(nrow(merged)))
+    expect_gt(length(blocks), 5)
   }
 })
 
@@ -103,7 +112,8 @@ test_that("the lean steps match Seurat's on the merged object, block by block", 
   skip_if_not(doubletrs:::lean_seurat_version(), "the lean path is checked for Seurat 5 and 6")
   s <- seurat5()
   set.seed(5)
-  merged <- doubletrs:::with_doublets(doubletrs:::seurat_counts(s), 30L, 2L)
+  src <- doubletrs:::merged_source(doubletrs:::seurat_counts(s), 30L, 2L)
+  merged <- doubletrs:::merged_block(src)
   cmd <- doubletrs:::merged_commands(s)
   m <- SeuratObject::CreateSeuratObject(merged)
   m <- Seurat::NormalizeData(m, verbose = FALSE)
@@ -111,10 +121,10 @@ test_that("the lean steps match Seurat's on the merged object, block by block", 
   m <- Seurat::ScaleData(m, verbose = FALSE)
   features <- SeuratObject::VariableFeatures(m)
 
-  rows <- doubletrs:::variable_rows(merged, cmd$variable)
+  rows <- doubletrs:::variable_rows(src, cmd$variable)
   expect_identical(rownames(merged)[rows], features)
   # Small blocks, so block edges are exercised.
-  norm <- doubletrs:::normalise_rows(merged, rows, cmd$normalize, block = 7L)
+  norm <- doubletrs:::normalise_rows(src, rows, cmd$normalize, block = 7L)
   expect_identical(norm, SeuratObject::LayerData(m, "data")[features, ])
   scaled <- doubletrs:::scale_rows(norm, cmd$scale, block = 3L)
   expect_identical(scaled, SeuratObject::LayerData(m, "scale.data")[features, ])
@@ -129,8 +139,28 @@ test_that("vst_rows() picks Seurat's variable features, in rank order", {
     s <- do.call(Seurat::FindVariableFeatures, c(list(s, verbose = FALSE), args))
     expected <- match(SeuratObject::VariableFeatures(s), rownames(s))
     # Small blocks, so blocking is exercised.
-    got <- doubletrs:::vst_rows(counts, s@commands$FindVariableFeatures.RNA, block = 37L)
+    got <- doubletrs:::vst_rows(doubletrs:::as_source(counts), s@commands$FindVariableFeatures.RNA, max_nnz = 500)
     expect_identical(got, expected)
+  }
+})
+
+test_that("vst_info() on blocks of genes gives FindVariableFeatures()'s info", {
+  skip_if_not(doubletrs:::seurat_5_6(), "vst_info() is for Seurat 5.6 and later")
+  skip_if_not(doubletrs:::vst_info_supported())
+  set.seed(8)
+  src <- doubletrs:::merged_source(doubletrs:::seurat_counts(seu), 40L, 2L)
+  merged <- doubletrs:::merged_block(src)
+  for (args in list(list(), list(loess.span = 0.5, nfeatures = 30, clip.max = 4), list(nfeatures = 150))) {
+    s <- SeuratObject::CreateSeuratObject(merged)
+    s <- do.call(Seurat::FindVariableFeatures, c(list(s, verbose = FALSE), args))
+    command <- s@commands$FindVariableFeatures.RNA
+    # Small blocks, so blocking is exercised.
+    expect_identical(
+      doubletrs:::vst_info(src, command, max_nnz = 500),
+      doubletrs:::vst_info_whole(merged, command)
+    )
+    expected <- match(SeuratObject::VariableFeatures(s), rownames(s))
+    expect_identical(doubletrs:::variable_rows(src, command), expected)
   }
 })
 
