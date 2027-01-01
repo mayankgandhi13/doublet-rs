@@ -40,6 +40,18 @@ the same accuracy against experimentally identified doublets, and is 1.5 to
 and scripts are in the
 [project repository](https://github.com/mayankgandhi13/doublet-rs#validation).
 
+## Memory
+
+The development version runs 300,000 cells at brain-like depth (2,300 genes
+per cell), from counts to doublet calls, in 32 minutes on 4 threads under a
+14 GiB memory cap: `lean_preprocess(counts, keep.scale.data = FALSE)` gives
+the same Seurat object as Seurat's standard preprocessing with far less
+memory, and `doubletFinder()` never builds the merged matrix or a distance
+matrix. Large intermediate matrices go in temporary files (about 17 GiB of
+free disk at 300,000 cells), with identical results; see "Large data" in
+`?doubletFinder` and `?lean_preprocess`, and the
+[benchmark](https://github.com/mayankgandhi13/doublet-rs/tree/main/benchmark).
+
 ## Installation
 
 ```r
