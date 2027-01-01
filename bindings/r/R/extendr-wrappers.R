@@ -33,6 +33,12 @@ rs_merged_col_sums <- function(i, p, x, n_genes, n_cells, cell_a, cell_b, thread
 #' @noRd
 rs_whole_counts <- function(x) .Call(wrap__rs_whole_counts, x)
 
+#' `Matrix::colSums(m > 0)` of a `dgCMatrix` with column pointers `p` and
+#' values `x`, without building `m > 0`: the number of positive values in
+#' each column, or NA for a column holding NA or NaN.
+#' @noRd
+rs_col_positive <- function(p, x) .Call(wrap__rs_col_positive, p, x)
+
 #' k nearest neighbours of the first `n_real` rows, 1-based.
 #' @noRd
 rs_find_neighbors <- function(pcs, n_real, k, threads) .Call(wrap__rs_find_neighbors, pcs, n_real, k, threads)

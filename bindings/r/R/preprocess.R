@@ -173,8 +173,10 @@ lean_normalize <- function(state, max_nnz = 2^24) {
 # stores) and again to count genes per cell (CalcN() takes LayerData(),
 # then `counts > 0`). So create the object from an all-zero matrix with the
 # same names, which takes the same steps (feature renaming included), store
-# the counts in its place, and count as CalcN() does, on blocks of cells.
-lean_create <- function(counts, project, threads, block = 10000L) {
+# the counts in its place, and count as CalcN() does: colSums() of the
+# counts, and the positive values of each column counted in Rust (even
+# blocks of `counts > 0` left about half the counts' size of garbage).
+lean_create <- function(counts, project, threads) {
   empty <- methods::new("dgCMatrix",
     i = integer(0), p = integer(ncol(counts) + 1L), x = numeric(0),
     Dim = dim(counts), Dimnames = dimnames(counts)
@@ -192,11 +194,8 @@ lean_create <- function(counts, project, threads, block = 10000L) {
   calcn <- getOption("Seurat.object.assay.calcn", default = TRUE) %||% TRUE
   if (isTRUE(calcn)) {
     # As .CalcN.default(): colSums() of the counts and of `counts > 0`.
-    n <- ncol(counts)
-    blocks <- split(seq_len(n), (seq_len(n) - 1L) %/% block)
-    n_feature <- unlist(lapply(unname(blocks), function(js) {
-      Matrix::colSums(counts[, js, drop = FALSE] > 0)
-    }))
+    n_feature <- rs_col_positive(counts@p, counts@x)
+    names(n_feature) <- colnames(counts)
     ncalc <- list(nCount = Matrix::colSums(counts), nFeature = n_feature)
     names(ncalc) <- paste(names(ncalc), "RNA", sep = "_")
     seu[[]] <- ncalc

@@ -103,3 +103,12 @@ test_that("the lean path is used where it is checked", {
     expect_identical(methods::slot(stored, slot), methods::slot(counts, slot))
   }
 })
+
+test_that("genes per cell are counted as colSums(counts > 0)", {
+  m <- Matrix::sparseMatrix(
+    i = c(1, 2, 3, 1, 2, 3, 2), j = c(1, 1, 1, 2, 2, 4, 5),
+    x = c(1, 0, 2.5, -1, NA, Inf, NaN), dims = c(3, 6)
+  )
+  expect_identical(doubletrs:::rs_col_positive(m@p, m@x), Matrix::colSums(m > 0))
+  expect_error(doubletrs:::rs_col_positive(m@p[-1], m@x))
+})

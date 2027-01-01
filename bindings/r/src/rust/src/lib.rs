@@ -296,6 +296,32 @@ fn rs_whole_counts(x: &[f64]) -> bool {
         .all(|&v| (0.0..=2_147_483_648.0).contains(&v) && v.fract() == 0.0)
 }
 
+/// `Matrix::colSums(m > 0)` of a `dgCMatrix` with column pointers `p` and
+/// values `x`, without building `m > 0`: the number of positive values in
+/// each column, or NA for a column holding NA or NaN.
+/// @noRd
+#[extendr]
+fn rs_col_positive(p: &[i32], x: &[f64]) -> Result<Integers> {
+    if p.first() != Some(&0) || p.last().map(|&n| n as usize) != Some(x.len()) {
+        return Err(Error::Other(
+            "column pointers do not match the values".into(),
+        ));
+    }
+    let mut out = Vec::with_capacity(p.len() - 1);
+    for w in p.windows(2) {
+        if w[1] < w[0] {
+            return Err(Error::Other("column pointers must not decrease".into()));
+        }
+        let col = &x[w[0] as usize..w[1] as usize];
+        out.push(if col.iter().any(|v| v.is_nan()) {
+            Rint::na()
+        } else {
+            Rint::from(col.iter().filter(|&&v| v > 0.0).count() as i32)
+        });
+    }
+    Ok(Integers::from_values(out))
+}
+
 // See corresponding C code in `entrypoint.c`.
 extendr_module! {
     mod doubletrs;
@@ -305,6 +331,7 @@ extendr_module! {
     fn rs_merged_row_nnz;
     fn rs_merged_col_sums;
     fn rs_whole_counts;
+    fn rs_col_positive;
     fn rs_find_neighbors;
     fn rs_compute_pann;
     fn rs_pann_sweep;
