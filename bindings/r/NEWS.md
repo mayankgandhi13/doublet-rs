@@ -48,6 +48,13 @@
   read. Seurat's Gram-matrix PCA reads exactly the same values, so results
   are identical. Options `doubletrs.scaled_on_disk`, `doubletrs.disk_bytes`
   and `doubletrs.tmpdir`; see "Large data" in `?doubletFinder`.
+* `lean_preprocess()` keeps a large normalised `data` layer in a temporary
+  file: above 4 GiB of values (5.1 GiB at 300,000 brain-depth cells), it
+  normalises blocks of cells, writes their values to a file and maps it
+  back as the layer's values, sharing the counts' indices. The layers are
+  identical; `saveRDS()` writes the values as an ordinary vector. Options
+  `doubletrs.data_on_disk` and `doubletrs.data_disk_bytes`; see "Large
+  data" in `?lean_preprocess`.
 * `doubletFinder()` and `paramSweep()` normalise each group of variable
   features on its own rows when the counts are whole numbers, with one more
   row holding the rest of each cell's counts, so the column sums are the
@@ -60,10 +67,12 @@
   with `lean_preprocess(keep.scale.data = FALSE)`. With `lean_preprocess()`,
   150,000 cells peak at 11.0 GiB (14.6 GiB with Seurat's preprocessing),
   and with the scaled matrix in a file 250,000 cells run under a 14 GiB cap
-  (13.0 GiB of memory of their own at most; 18 minutes on 4 threads), so
-  250,000 brain-depth cells fit in 16 GB. The user's object (11.4 GiB at
-  250,000 cells: counts and normalised data) and `RunPCA()`'s working
-  memory then set the peak. The lean path covers
+  (13.0 GiB of memory of their own at most; 18 minutes on 4 threads). With
+  the normalised data in a file as well, 300,000 cells run under a 14 GiB
+  cap (11.6 GiB of their own at most; 32 minutes on 4 threads), so 300,000
+  brain-depth cells fit in 16 GB. The counts (7.7 GiB at 300,000 cells) and
+  the transient copies made while building the object then set the peak.
+  The lean path covers
   LogNormalize, `vst` variable features, linear `ScaleData()` and standard `RunPCA()`; other workflows
   (SCTransform, other normalisations, v3 assays) still go through Seurat, as
   does everything with `options(doubletrs.lean = FALSE)`.

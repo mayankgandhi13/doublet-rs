@@ -87,11 +87,12 @@ deep 100k were measured with earlier versions of the lean path.
 both depths, including brain depth (9.9 GiB peak with Seurat's own
 preprocessing), and 150k brain-depth cells fit (14.6 GiB = 15.6 GB peak,
 under a 15 GiB cap). With doubletrs' `lean_preprocess(keep.scale.data =
-FALSE)` in place of Seurat's five calls, **250k brain-depth cells fit in
-16 GB**: they run under a 14 GiB cap with no swap, using at most 13.0 GiB of
-memory of their own, in 18 minutes on 4 threads. Above 2 GiB, the scaled
-matrix that `RunPCA()` reads goes in a temporary file (5 GiB at 250k), with
-identical results. See "Where it stops" below. That is the headline to test
+FALSE)` in place of Seurat's five calls, **300k brain-depth cells fit in
+16 GB**: they run under a 14 GiB cap with no swap, using at most 11.6 GiB of
+memory of their own, in 32 minutes on 4 threads. Two large matrices go in
+temporary files, with identical results: above 2 GiB, the scaled matrix
+that `RunPCA()` reads (6 GiB at 300k), and above 4 GiB, the normalised
+`data` layer (5.1 GiB at 300k). See "Where it stops" below. That is the headline to test
 on Saturday with the real `brain-100k` and `brain-200k`. Quote the Seurat
 version and the preprocessing with every number: with Seurat 5.5,
 brain-depth 100k does not fit with Seurat's own preprocessing.
@@ -149,7 +150,16 @@ same values in one pass, so PCs and pANN are identical (tests compare both
 ways, and against Seurat's own path), and the kernel keeps only the pages
 being read: it can drop them whenever memory is short, as they are on disk.
 The file needs twice the matrix in free disk space while it is written
-(10 GiB at 250k) and is removed after the PCA.
+(10 GiB at 250k, 12 GiB at 300k) and is removed after the PCA.
+
+`lean_preprocess()` does the same with the normalised `data` layer when its
+values would take more than 4 GiB (`options(doubletrs.data_disk_bytes)`):
+it normalises blocks of cells with `NormalizeData()`, appends their values
+to a file and maps it back as the layer's `x`, which shares the counts'
+indices. The object is an ordinary Seurat object with identical layers, but
+the values stay in the file for as long as R holds the object (5.1 GiB of
+disk at 300k); `saveRDS()` writes them as usual. So at 300k the temporary
+files need about 17 GiB of free disk in all.
 
 So the process's resident memory has two parts: its own (anonymous) memory,
 and pages of that file, which count against a cgroup cap but which the
@@ -165,8 +175,10 @@ second. Same data and settings as above, all under a 14 GiB cap, no swap:
 | 150,000 | 345M | 7.0 GiB | 11.0 GiB | 3.0 GiB | 8.0 GiB | 7.5 min |
 | 200,000 | 459M | 9.1 GiB | 14.0 GiB | 4.0 GiB | 10.5 GiB | 10.5 min |
 | 250,000 | 574M | 11.4 GiB | 14.0 GiB | 2.6 GiB | 13.0 GiB | 18.4 min |
+| 250,000, `data` in a file | 574M | 11.4 GiB (4.3 in a file) | 13.9 GiB | 6.9 GiB | 9.7 GiB | 22.7 min |
+| 300,000, `data` in a file | 688M | 13.5 GiB (5.1 in a file) | 13.9 GiB | 5.5 GiB | 11.6 GiB | 32.3 min |
 
-All four ran to completion; at 200k and 250k the peak resident memory is the
+All ran to completion; at 200k and 250k the peak resident memory is the
 cap itself, because the file fills the page cache. Under a 15 GiB cap,
 250k took 14.2 minutes (the file stays cached longer; own memory again
 13.0 GiB). Before the file and the normalisation shortcut below, 150k
@@ -180,8 +192,19 @@ Seurat's Gram-matrix PCA with the default `options(Seurat.nthreads = 1)`.
 With more Seurat threads that part shrinks (to a fifteenth with 4 threads,
 in a test on a 1 GiB matrix), but the PCs differ in about the 12th digit, so
 doubletrs keeps the user's setting and matches DoubletFinder run under the
-same setting. Own memory grows by about 0.05 GiB per 1,000 cells, so it
-would reach 14 GiB near 270k cells and 15 GiB near 290k.
+same setting. Own memory grew by about 0.05 GiB per 1,000 cells, so it
+would have reached 14 GiB near 270k cells and 15 GiB near 290k.
+
+**The `data` layer in a file.** The last two rows keep the normalised values
+in a file (the default once they would take more than 4 GiB). That takes
+4.3 GiB off the own memory at 250k, and the peak moves to object creation
+early in preprocessing: 9.7 GiB at 250k, 11.6 GiB at 300k (counts 7.7 GiB
+plus transient copies), while detection peaks lower (8.8 and 10.4 GiB). It
+costs time: reading the values back from the file, and the cache competing
+with the scaled-matrix file, make 250k 4 minutes slower (22.7 minutes).
+Own memory now grows by about 0.036 GiB per 1,000 cells; by that slope it
+would reach 14 GiB near 370k cells, but that was not run, and the file
+pages need room beside it.
 
 **Normalisation shortcut.** Detection normalises the merged cells' variable
 features in groups (one group's sparse values sit next to the scaled
@@ -196,10 +219,11 @@ Detection at 250k now takes 9.8 minutes under a 15 GiB cap. Other counts
 keep the all-genes path.
 
 `keep.scale.data = TRUE` keeps the scaled real cells in the object, in
-memory, which adds 3.7 GiB at 250k cells, so 250k would no longer fit.
+memory, which adds 4.5 GiB at 300k cells.
 
-A 16 GB laptop has less than 16 GiB free, so quote 250k as the size that
-fits in 14 GiB; this host could not apply a 16 GiB cap.
+A 16 GB laptop has less than 16 GiB free, so quote 300k as the size that
+fits in 14 GiB; this host could not apply a 16 GiB cap. It also needs about
+17 GiB of free disk for the temporary files.
 
 ## Datasets
 
