@@ -46,6 +46,19 @@ rs_compute_pann <- function(pcs, n_real, k, threads) .Call(wrap__rs_compute_pann
 #' @noRd
 rs_pann_sweep <- function(pcs, n_real, ks, threads) .Call(wrap__rs_pann_sweep, pcs, n_real, ks, threads)
 
+#' Starts a vector whose values are written to `path`.
+#' @noRd
+rs_disk_vector_writer <- function(path) .Call(wrap__rs_disk_vector_writer, path)
+
+#' Appends the numeric vector `values`.
+#' @noRd
+rs_disk_append <- function(writer, values) .Call(wrap__rs_disk_append, writer, values)
+
+#' The written values as an R numeric vector whose values stay in the file.
+#' The file is removed when R collects the vector.
+#' @noRd
+rs_disk_vector <- function(writer) .Call(wrap__rs_disk_vector, writer)
+
 #' Starts a matrix of `ncol` columns whose rows are written to `path`.
 #' @noRd
 rs_disk_writer <- function(path, ncol) .Call(wrap__rs_disk_writer, path, ncol)

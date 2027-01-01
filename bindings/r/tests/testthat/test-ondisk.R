@@ -49,3 +49,17 @@ test_that("the file goes once R collects the matrix", {
   invisible(gc())
   expect_length(list.files(dir), 0)
 })
+
+test_that("a saved file-backed vector reads back as an ordinary vector", {
+  values <- c(1.5, -2, 0, 1e300, NA)
+  x <- doubletrs:::disk_vector(list(1:2, 3:5), function(b) values[b])
+  expect_identical(x, values)
+  file <- tempfile(fileext = ".rds")
+  on.exit(unlink(file))
+  saveRDS(list(x = x, m = disk_from_blocks(matrix(1:6 / 4, 2, 3), 2, rep(TRUE, 2))), file)
+  rm(x)
+  invisible(gc())
+  back <- readRDS(file)
+  expect_identical(back$x, values)
+  expect_identical(as.vector(back$m), 1:6 / 4)
+})

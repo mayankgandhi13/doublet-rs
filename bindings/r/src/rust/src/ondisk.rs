@@ -191,6 +191,65 @@ impl RowWriter {
     }
 }
 
+/// Values of a vector being written one block after another. Its file is
+/// removed when it is dropped, unless it was mapped (see [`mapped_vector`]).
+#[derive(Debug)]
+pub struct VecWriter {
+    file: Option<BufWriter<File>>,
+    path: PathBuf,
+    len: usize,
+    mapped: bool,
+}
+
+impl Drop for VecWriter {
+    fn drop(&mut self) {
+        self.file.take();
+        if !self.mapped {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+impl VecWriter {
+    fn create(path: PathBuf) -> Result<Self> {
+        let file = File::create(&path).map_err(|e| io_fail("cannot create", &path, e))?;
+        Ok(VecWriter {
+            file: Some(BufWriter::with_capacity(1 << 20, file)),
+            path,
+            len: 0,
+            mapped: false,
+        })
+    }
+
+    fn append(&mut self, values: &[f64]) -> Result<()> {
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| Error::Other("vector already finished".into()))?;
+        let fail = |e| io_fail("cannot write", &self.path, e);
+        file.write_all(as_bytes(values)).map_err(fail)?;
+        file.flush().map_err(fail)?;
+        settle(file.get_ref()).map_err(fail)?;
+        self.len += values.len();
+        Ok(())
+    }
+
+    /// Closes the file and maps it.
+    fn finish(&mut self) -> Result<Robj> {
+        let file = self
+            .file
+            .take()
+            .ok_or_else(|| Error::Other("vector already finished".into()))?;
+        let file = file
+            .into_inner()
+            .map_err(|e| io_fail("cannot write", &self.path, e.into_error()))?;
+        settle(&file).map_err(|e| io_fail("cannot write", &self.path, e))?;
+        drop(file);
+        self.mapped = true;
+        mapped_vector(self.path.clone(), self.len)
+    }
+}
+
 /// A file of f64 values mapped into memory; the file is removed once the
 /// mapping is gone.
 struct MappedFile {
@@ -277,9 +336,67 @@ fn mapped_class() -> Robj {
     let sexp = *CLASS.get_or_init(|| {
         let class =
             Altrep::make_altreal_class::<MappedReals>("doubletrs_file_doubles", "doubletrs");
-        unsafe { class.get() as usize }
+        // extendr's default serialized state is R's NULL, which R writes as
+        // the state of an ALTREP object and cannot read back. A C NULL makes
+        // R serialize the values as an ordinary double vector instead, so a
+        // saved object needs neither the file nor doubletrs to be read.
+        unsafe extern "C" fn plain_state(_x: SEXP) -> SEXP {
+            std::ptr::null_mut()
+        }
+        unsafe {
+            extendr_ffi::R_set_altrep_Serialized_state_method(
+                extendr_ffi::R_altrep_class_t { ptr: class.get() },
+                Some(plain_state),
+            );
+            class.get() as usize
+        }
     });
     unsafe { Robj::from_sexp(sexp as SEXP) }
+}
+
+/// An R double vector of the `len` values in the file `path`, mapped into
+/// memory; the file is removed once R collects the vector (or if mapping
+/// fails).
+fn mapped_vector(path: PathBuf, len: usize) -> Result<Robj> {
+    let map = if len > 0 {
+        let mapped = OpenOptions::new()
+            .read(true)
+            .open(&path)
+            .and_then(|file| unsafe { MmapOptions::new().len(len * 8).map_copy(&file) });
+        match mapped {
+            Ok(map) => Some(map),
+            Err(e) => {
+                let _ = std::fs::remove_file(&path);
+                return Err(io_fail("cannot map", &path, e));
+            }
+        }
+    } else {
+        None
+    };
+    let state = MappedReals(Arc::new(MappedFile { map, len, path }));
+    Ok(Altrep::from_state_and_class(state, mapped_class(), false).into_robj())
+}
+
+/// Starts a vector whose values are written to `path`.
+#[extendr]
+fn rs_disk_vector_writer(path: &str) -> Result<ExternalPtr<VecWriter>> {
+    Ok(ExternalPtr::new(VecWriter::create(PathBuf::from(path))?))
+}
+
+/// Appends the numeric vector `values`.
+#[extendr]
+fn rs_disk_append(mut writer: ExternalPtr<VecWriter>, values: Robj) -> Result<()> {
+    let values = values
+        .as_real_slice()
+        .ok_or_else(|| Error::Other("`values` must be double".into()))?;
+    writer.append(values)
+}
+
+/// The written values as an R numeric vector whose values stay in the file.
+/// The file is removed when R collects the vector.
+#[extendr]
+fn rs_disk_vector(mut writer: ExternalPtr<VecWriter>) -> Result<Robj> {
+    writer.finish()
 }
 
 /// Starts a matrix of `ncol` columns whose rows are written to `path`.
@@ -326,20 +443,7 @@ fn rs_disk_matrix(
     let path = PathBuf::from(path);
     writer.finish(&path)?;
     let (nrow, ncol) = (writer.nrow, writer.ncol);
-    let len = nrow * ncol;
-    let map = if len > 0 {
-        let file = OpenOptions::new()
-            .read(true)
-            .open(&path)
-            .map_err(|e| io_fail("cannot open", &path, e))?;
-        let map = unsafe { MmapOptions::new().len(len * 8).map_copy(&file) }
-            .map_err(|e| io_fail("cannot map", &path, e))?;
-        Some(map)
-    } else {
-        None
-    };
-    let state = MappedReals(Arc::new(MappedFile { map, len, path }));
-    let mut x: Robj = Altrep::from_state_and_class(state, mapped_class(), false).into_robj();
+    let mut x = mapped_vector(path, nrow * ncol)?;
     let dim = i32::try_from(ncol)
         .ok()
         .zip(i32::try_from(nrow).ok())
@@ -356,6 +460,9 @@ fn rs_disk_matrix(
 
 extendr_module! {
     mod ondisk;
+    fn rs_disk_vector_writer;
+    fn rs_disk_append;
+    fn rs_disk_vector;
     fn rs_disk_writer;
     fn rs_disk_write_rows;
     fn rs_disk_matrix;

@@ -18,6 +18,24 @@
 #' The memory-saving path needs Seurat 5.6 to 6.x and Seurat v5 assays. With
 #' other versions this runs the five Seurat calls above.
 #'
+#' @section Large data:
+#' On the memory-saving path, the normalised `data` layer has a value for every non-zero count (8
+#' bytes each: 5 GiB for 300,000 brain cells). When it would take more
+#' than 4 GiB, the values are computed in blocks of cells, written to a
+#' temporary file and mapped into memory, as the scaled matrix is in
+#' [doubletFinder()] (see "Large data" there). The layer is an ordinary
+#' `dgCMatrix` with identical values, but the operating system keeps only
+#' the pages in use and can drop them whenever memory is short. The file
+#' stays until R collects the object; `saveRDS()` writes the values as
+#' usual, so a saved object does not need it, and changing the values
+#' makes an ordinary copy in memory. Options:
+#' * `doubletrs.data_on_disk`: `TRUE` or `FALSE` to always or never use a
+#'   file;
+#' * `doubletrs.data_disk_bytes`: the size above which a file is used
+#'   (default `2^32`, 4 GiB);
+#' * `doubletrs.tmpdir`: the directory for the file (default [tempdir()]).
+#'
+#'
 #' @param counts A genes x cells count matrix (a `dgCMatrix` is used as is).
 #' @param project Project name, as in `CreateSeuratObject()`.
 #' @param nfeatures Number of variable features (`"vst"`), as in
@@ -53,6 +71,7 @@ lean_preprocess <- function(counts, project = "SeuratProject", nfeatures = 2000,
     state <- new.env(parent = emptyenv())
     # The scaled data can go in a file only when it is not kept.
     state$disk_ok <- !isTRUE(keep.scale.data)
+    NormalizeData <- seurat_step("NormalizeData", lean_normalize(state))
     FindVariableFeatures <- seurat_step("FindVariableFeatures", lean_variable_features(threads))
     ScaleData <- seurat_step("ScaleData", lean_scale_data(threads, state))
     RunPCA <- seurat_step("RunPCA", lean_pca(state, keep.scale.data))
@@ -106,6 +125,47 @@ seurat_step <- function(name, impl) {
   })
   environment(step) <- env
   step
+}
+
+# NormalizeData.Seurat(): NormalizeData.StdAssay() on the counts layer. A
+# large normalised layer keeps its values in a file (see data_on_disk()):
+# NormalizeData() normalises each cell by its own total, so it runs on blocks
+# of cells and each block's values are appended to the file. The layer then
+# shares the counts' indices, as NormalizeData() leaves them, and is stored
+# as NormalizeData.StdAssay() stores it.
+lean_normalize <- function(state, max_nnz = 2^24) {
+  function(object, args) {
+    assay <- args$assay
+    a <- methods::slot(object, "assays")[[assay]]
+    counts <- a@layers[["counts"]]
+    disk <- identical(SeuratObject::Layers(a, search = "counts"), "counts") &&
+      inherits(counts, "dgCMatrix") && data_on_disk(length(counts@x))
+    state$data_on_disk <- disk
+    if (!disk) {
+      methods::slot(object, "assays")[[assay]] <- Seurat::NormalizeData(
+        object = a, normalization.method = args$normalization.method,
+        scale.factor = args$scale.factor, verbose = args$verbose, margin = args$margin
+      )
+      return(object)
+    }
+    if (isTRUE(args$verbose)) message("Normalizing layer: counts")
+    nnz <- diff(counts@p)
+    blocks <- unname(split(seq_along(nnz), (cumsum(nnz) - nnz) %/% max_nnz))
+    x <- disk_vector(blocks, function(js) {
+      Seurat::NormalizeData(counts[, js, drop = FALSE],
+        normalization.method = args$normalization.method,
+        scale.factor = args$scale.factor, margin = args$margin, verbose = FALSE
+      )@x
+    })
+    if (length(x) != length(counts@x)) stop("normalised values do not match the counts", call. = FALSE)
+    a@layers[["data"]] <- methods::new("dgCMatrix",
+      i = counts@i, p = counts@p, x = x, Dim = counts@Dim, Dimnames = counts@Dimnames
+    )
+    a@cells[["data"]] <- a@cells[["counts"]]
+    a@features[["data"]] <- a@features[["counts"]]
+    methods::slot(object, "assays")[[assay]] <- a
+    object
+  }
 }
 
 # CreateSeuratObject(counts, project = project) without copying the counts.
@@ -203,7 +263,10 @@ lean_scale_data <- function(threads, state) {
     }
     if (is.null(disk)) scaled <- matrix(0, length(features), length(cells), dimnames = list(features, cells))
     vars <- numeric(length(features))
-    for (g in feature_groups(src, rows, getOption("doubletrs.group_bytes", 2^28))) {
+    # Each group is one pass over the normalised values: larger groups when
+    # they are in a file, as then the memory is free.
+    group_bytes <- getOption("doubletrs.group_bytes", if (isTRUE(state$data_on_disk)) 2^30 else 2^28)
+    for (g in feature_groups(src, rows, group_bytes)) {
       norm <- merged_block(src, rows = rows[g])
       norm@Dimnames <- list(features[g], cells)
       for (b in scale_blocks(norm)) {

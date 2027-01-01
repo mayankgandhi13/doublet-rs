@@ -57,6 +57,27 @@ blocks of genes or cells and stores their results without copies.
 The memory-saving path needs Seurat 5.6 to 6.x and Seurat v5 assays. With
 other versions this runs the five Seurat calls above.
 }
+\section{Large data}{
+
+On the memory-saving path, the normalised \code{data} layer has a value for every non-zero count (8
+bytes each: 5 GiB for 300,000 brain cells). When it would take more
+than 4 GiB, the values are computed in blocks of cells, written to a
+temporary file and mapped into memory, as the scaled matrix is in
+\code{\link[=doubletFinder]{doubletFinder()}} (see "Large data" there). The layer is an ordinary
+\code{dgCMatrix} with identical values, but the operating system keeps only
+the pages in use and can drop them whenever memory is short. The file
+stays until R collects the object; \code{saveRDS()} writes the values as
+usual, so a saved object does not need it, and changing the values
+makes an ordinary copy in memory. Options:
+\itemize{
+\item \code{doubletrs.data_on_disk}: \code{TRUE} or \code{FALSE} to always or never use a
+file;
+\item \code{doubletrs.data_disk_bytes}: the size above which a file is used
+(default \code{2^32}, 4 GiB);
+\item \code{doubletrs.tmpdir}: the directory for the file (default \code{\link[=tempdir]{tempdir()}}).
+}
+}
+
 \examples{
 \dontshow{if (requireNamespace("Seurat", quietly = TRUE)) withAutoprint(\{ # examplesIf}
 counts <- SeuratObject::LayerData(SeuratObject::pbmc_small, layer = "counts")

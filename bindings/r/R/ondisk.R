@@ -24,11 +24,14 @@ gram_pca_supported <- function() {
   exists("EigenGramPCA", envir = asNamespace("Seurat"), inherits = FALSE)
 }
 
-# A scaled matrix of `n_cells` columns being written to a file in
-# getOption("doubletrs.tmpdir", tempdir()).
+# A new file name in getOption("doubletrs.tmpdir", tempdir()).
+disk_path <- function(prefix) {
+  tempfile(prefix, tmpdir = getOption("doubletrs.tmpdir", tempdir()))
+}
+
+# A scaled matrix of `n_cells` columns being written to a file.
 disk_scaled <- function(n_cells) {
-  dir <- getOption("doubletrs.tmpdir", tempdir())
-  path <- tempfile("doubletrs-scaled-", tmpdir = dir)
+  path <- disk_path("doubletrs-scaled-")
   list(path = path, writer = rs_disk_writer(paste0(path, ".rows"), as.integer(n_cells)))
 }
 
@@ -43,4 +46,26 @@ disk_add <- function(disk, block, keep) {
 # (RunPCA() then needs no pass over the matrix for the total variance).
 disk_matrix <- function(disk, dimnames, feature_var) {
   rs_disk_matrix(disk$writer, paste0(disk$path, ".bin"), dimnames, feature_var)
+}
+
+# Whether the normalised values of a layer of `nnz` non-zeros stay in a file:
+# options(doubletrs.data_on_disk = TRUE / FALSE) decides; by default, when
+# they take more than getOption("doubletrs.data_disk_bytes") (4 GiB, about
+# 240,000 cells at 2,300 genes per cell).
+data_on_disk <- function(nnz) {
+  opt <- getOption("doubletrs.data_on_disk", NA)
+  if (!is.na(opt)) return(isTRUE(opt))
+  8 * nnz > getOption("doubletrs.data_disk_bytes", 2^32)
+}
+
+# The values of `f(block)` for consecutive blocks of `n` positions, appended
+# to one file and mapped back as a numeric vector. `blocks` lists the
+# positions of each block, in order.
+disk_vector <- function(blocks, f) {
+  writer <- rs_disk_vector_writer(paste0(disk_path("doubletrs-values-"), ".bin"))
+  for (b in blocks) {
+    rs_disk_append(writer, f(b))
+    invisible(gc(verbose = FALSE))
+  }
+  rs_disk_vector(writer)
 }

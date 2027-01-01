@@ -35,9 +35,34 @@ test_that("lean_preprocess() gives Seurat's standard preprocessing exactly", {
   on.exit(options(old))
   for (nfeatures in c(100, 2000)) {
     std <- suppressWarnings(standard(counts, nfeatures, 10))
-    lean <- suppressWarnings(lean_preprocess(counts, nfeatures = nfeatures, npcs = 10, threads = 2L))
-    expect_same_object(lean, std)
+    # The normalised values in memory, and in a file.
+    for (disk in c(FALSE, TRUE)) {
+      opts <- options(doubletrs.data_on_disk = disk)
+      lean <- suppressWarnings(lean_preprocess(counts, nfeatures = nfeatures, npcs = 10, threads = 2L))
+      options(opts)
+      expect_same_object(lean, std)
+    }
   }
+})
+
+test_that("a normalised layer kept in a file is normalised in blocks of cells", {
+  skip_if_not(doubletrs:::lean_preprocess_supported(), "this Seurat version runs Seurat's steps")
+  std <- suppressWarnings(standard(counts, 100, 10))
+  old <- options(doubletrs.data_on_disk = TRUE)
+  on.exit(options(old))
+  state <- new.env()
+  seu <- SeuratObject::CreateSeuratObject(counts)
+  # Blocks of a few cells each.
+  NormalizeData <- doubletrs:::seurat_step("NormalizeData", doubletrs:::lean_normalize(state, max_nnz = 300))
+  seu <- NormalizeData(seu, verbose = FALSE)
+  expect_true(state$data_on_disk)
+  expect_identical(seu[["RNA"]]$data, std[["RNA"]]$data)
+  expect_identical(seu@commands$NormalizeData.RNA@params, std@commands$NormalizeData.RNA@params)
+  # Saved and read back, the layer is an ordinary one.
+  file <- tempfile(fileext = ".rds")
+  on.exit(unlink(file), add = TRUE)
+  saveRDS(seu, file)
+  expect_identical(readRDS(file)[["RNA"]]$data, std[["RNA"]]$data)
 })
 
 test_that("lean_preprocess() can drop the scaled data", {
@@ -55,13 +80,18 @@ test_that("lean_preprocess() can drop the scaled data", {
 
 test_that("doubletFinder() gives the same result on a lean_preprocess() object", {
   std <- suppressWarnings(standard(counts, 100, 10))
-  lean <- suppressWarnings(lean_preprocess(counts, nfeatures = 100, npcs = 10, keep.scale.data = FALSE))
   run <- function(seu) {
     set.seed(9)
     out <- doubletFinder(seu, PCs = 1:5, pN = 0.25, pK = 0.1, nExp = 8)
     out$pANN_0.25_0.1_8
   }
-  expect_identical(run(lean), run(std))
+  # Also with the normalised values and the scaled matrices in files.
+  for (disk in c(FALSE, TRUE)) {
+    old <- options(doubletrs.data_on_disk = disk, doubletrs.scaled_on_disk = disk)
+    lean <- suppressWarnings(lean_preprocess(counts, nfeatures = 100, npcs = 10, keep.scale.data = FALSE))
+    expect_identical(run(lean), run(std))
+    options(old)
+  }
 })
 
 test_that("the lean path is used where it is checked", {
