@@ -1,6 +1,6 @@
 # doublet-rs
 
-> ✅ **On CRAN.** The R package [`doubletrs`](https://CRAN.R-project.org/package=doubletrs) 0.1.0 was published on CRAN on 2026-10-16: `install.packages("doubletrs")`. It reproduces DoubletFinder's scores exactly on 16 benchmark datasets (see [Validation](#validation)). The development version on GitHub runs 450,000 brain-depth cells under a 14 GiB memory cap (see [Memory](#memory)).
+> ✅ **On CRAN.** The R package [`doubletrs`](https://CRAN.R-project.org/package=doubletrs) 0.1.0 was published on CRAN on 2026-10-16: `install.packages("doubletrs")`. It reproduces DoubletFinder's scores exactly on 16 benchmark datasets (see [Validation](#validation)). The development version on GitHub runs 500,000 brain-depth cells under a 14 GiB memory cap (see [Memory](#memory)).
 
 A memory-efficient Rust reimplementation of the [DoubletFinder](https://github.com/chris-mcginnis-ucsf/DoubletFinder) core engine for detecting doublets in single-cell RNA-seq data, with bindings for R and Python.
 
@@ -171,18 +171,20 @@ as Seurat's five standard calls with far less memory:
 | 350,000 | 803M | 12.1 GiB | 38.3 min |
 | 400,000 | 918M | 13.8 GiB | 42.8 min |
 | 450,000 | 1,033M | 11.9 GiB (loading); 3.9 GiB after | 55.9 min |
+| 500,000 | 1,148M | 13.2 GiB (loading); 4.3 GiB after | 83.5 min |
 
 Every run completed. Above size thresholds, the large matrices (the scaled
 matrix `RunPCA()` reads, the normalised `data` layer and, from the 450,000
 row on, the counts themselves) are kept in temporary files mapped into
 memory, with identical results; the operating system keeps only the pages
 in use and can drop them under pressure. The resident peak therefore
-reaches the cap once those files are cached. At 450,000 cells the process's
+reaches the cap once those files are cached. From 450,000 cells the process's
 own memory peaks right after loading, with the counts as `readRDS()` returns
-them; once `lean_preprocess()` moves them to a file it stays under 4 GiB. So
-the next limit is loading the counts at all (about 520,000 cells at this
-depth under this cap). 450,000 cells need about 30 GB of free disk for the
-temporary files. Before the counts moved to a file, 400,000 cells were the
+them; once `lean_preprocess()` moves them to a file it stays under 4.5 GiB.
+So the next limit is loading the counts at all (about 520,000 cells at this
+depth under this cap). 500,000 cells need about 33 GB of free disk for the
+temporary files, and the counts are read back from disk once per group of
+variable features, which makes detection slow (71 minutes). Before the counts moved to a file, 400,000 cells were the
 edge (0.2 GiB to spare) and 450,000 ran out of memory in the preprocessing
 PCA. With Seurat's own preprocessing instead of `lean_preprocess()`,
 100,000 cells peak at 9.9 GiB and Seurat runs out of memory at 150,000 under
@@ -241,7 +243,7 @@ flowchart TD
 - [x] DoubletFinder-compatible R interface (`doubletFinder()`, `paramSweep()`, `summarizeSweep()`, `find.pK()`, `modelHomotypic()`)
 - [x] CRAN-ready package: vendored crates, rustc >= 1.71, `R CMD check --as-cran` on Linux, macOS and Windows
 - [x] Published on CRAN (0.1.0, 2026-10-16)
-- [x] Memory benchmark of doubletrs under a 14 GiB cap (450,000 brain-depth cells)
+- [x] Memory benchmark of doubletrs under a 14 GiB cap (500,000 brain-depth cells)
 - [ ] Memory benchmark of DoubletFinder on the same data
 - [ ] Python binding (PyO3)
 - [ ] Write-up of results

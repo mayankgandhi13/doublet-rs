@@ -87,14 +87,14 @@ deep 100k were measured with earlier versions of the lean path.
 both depths, including brain depth (9.9 GiB peak with Seurat's own
 preprocessing), and 150k brain-depth cells fit (14.6 GiB = 15.6 GB peak,
 under a 15 GiB cap). With doubletrs' `lean_preprocess(keep.scale.data =
-FALSE)` in place of Seurat's five calls, **450k brain-depth cells fit in
-16 GB**: they run under a 14 GiB cap with no swap in 56 minutes on 4
-threads. The process's own memory peaks at 11.9 GiB right after loading
-(the counts as `readRDS()` returns them) and stays under 4 GiB after that.
-The large matrices go in temporary files, with identical results: above
-2 GiB, the scaled matrix that `RunPCA()` reads (9.6 GB at 450k); above
-4 GiB, the normalised `data` layer (8.3 GB); and on Linux above 8 GiB, the
-counts themselves (12.4 GB), moved in place. See "Where it stops" below. That is the headline to test
+FALSE)` in place of Seurat's five calls, **500k brain-depth cells fit in
+16 GB**: they run under a 14 GiB cap with no swap in 84 minutes on 4
+threads. The process's own memory peaks at 13.2 GiB right after loading
+(the counts as `readRDS()` returns them) and stays under 4.5 GiB after
+that. The large matrices go in temporary files, with identical results:
+above 2 GiB, the scaled matrix that `RunPCA()` reads (10.7 GB at 500k);
+above 4 GiB, the normalised `data` layer (9.2 GB); and on Linux above
+8 GiB, the counts themselves (13.8 GB), moved in place. See "Where it stops" below. That is the headline to test
 on Saturday with the real `brain-100k` and `brain-200k`. Quote the Seurat
 version and the preprocessing with every number: with Seurat 5.5,
 brain-depth 100k does not fit with Seurat's own preprocessing.
@@ -183,6 +183,7 @@ second. Same data and settings as above, all under a 14 GiB cap, no swap:
 | 400,000, and counting fixed | 918M | 17.7 GiB (6.8 in a file) | 14.0 GiB | 3.0 GiB | 13.8 GiB | 42.8 min |
 | 450,000, and counting fixed | 1,033M | – | 14.0 GiB | – | 13.9 GiB | killed in preprocessing's `RunPCA()` after 8.6 min |
 | 450,000, counts in a file | 1,033M | 20.1 GiB (19.2 in files) | 13.9 GiB | 13.1 GiB | 11.9 GiB on loading; then 1.8 (preprocessing), 3.9 (detection) | 55.9 min |
+| 500,000, counts in a file | 1,148M | 22.4 GiB (21.4 in files) | 13.95 GiB | 13.0 GiB | 13.2 GiB on loading; then 1.9 (preprocessing), 4.3 (detection) | 83.5 min |
 
 All ran to completion; at 200k and 250k the peak resident memory is the
 cap itself, because the file fills the page cache. Under a 15 GiB cap,
@@ -250,6 +251,20 @@ scaled matrix being written). This host had too little free disk for that
 and the 12.4 GB input file together, so the input file was deleted after
 the load stage (the run does not read it again).
 
+**500k.** The scaled matrix was written to a row file and then transposed
+into a second file, so both existed at once: twice its size on disk
+(21 GB at 500k). On Linux the row file's space is now given back
+(`fallocate(PUNCH_HOLE)`) as each block of columns is copied, so the two
+take about the matrix's size (8.1 GiB peak for an 8 GiB matrix in a test).
+With that, the 500k run's temporary files peaked at about 32.5 GB, and
+17.3 GB of disk stayed free; the input file was again deleted after
+loading, though this time it would have fitted. Loading takes 13.2 GiB of
+the 14 GiB cap (12 bytes per non-zero count plus R), which is now the
+limit: about 520,000 cells at this depth. Detection took 71 minutes, as
+each group of variable features (about 1 GiB of normalised values) reads
+the counts back from the file, and the page cache cannot hold all 12.8 GiB
+of them next to the rest.
+
 **Normalisation shortcut.** Detection normalises the merged cells' variable
 features in groups (one group's sparse values sit next to the scaled
 matrix). It used to build every gene of every cell for each group, so that
@@ -263,11 +278,11 @@ Detection at 250k now takes 9.8 minutes under a 15 GiB cap. Other counts
 keep the all-genes path.
 
 `keep.scale.data = TRUE` keeps the scaled real cells in the object, in
-memory, which adds 6.7 GiB at 450k cells.
+memory, which adds 7.5 GiB at 500k cells.
 
-A 16 GB laptop has less than 16 GiB free, so quote 450k as the size that
+A 16 GB laptop has less than 16 GiB free, so quote 500k as the size that
 fits in 14 GiB; this host could not apply a 16 GiB cap. It needs about
-30 GB of free disk for the temporary files, besides the input.
+33 GB of free disk for the temporary files, besides the input.
 
 ## Datasets
 

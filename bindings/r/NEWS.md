@@ -55,6 +55,9 @@
   identical; `saveRDS()` writes the values as an ordinary vector. Options
   `doubletrs.data_on_disk` and `doubletrs.data_disk_bytes`; see "Large
   data" in `?lean_preprocess`.
+* A scaled matrix kept in a file needs about its own size of free disk
+  while it is written, not twice it: on Linux the row file's space is given
+  back as each block of columns is copied to the final file.
 * `lean_preprocess()` moves large counts (over 8 GiB of values and row
   indices) to a temporary file where they are, on Linux: the vectors keep
   their address and values, nothing is copied, and the operating system can
@@ -82,9 +85,9 @@
   cap (11.6 GiB of their own at most; 32 minutes on 4 threads), and with
   genes counted in Rust, 350,000 cells (12.1 GiB; 38 minutes). With the
   counts moved to a file as well, 450,000 cells run under a 14 GiB cap in
-  56 minutes, so 450,000 brain-depth cells fit in 16 GB: their own memory
-  is at most 3.9 GiB once the counts are moved, and loading the counts
-  (11.9 GiB) sets the peak.
+  56 minutes, and 500,000 cells in 84 minutes, so 500,000 brain-depth cells
+  fit in 16 GB: their own memory is at most 4.3 GiB once the counts are
+  moved, and loading the counts (13.2 GiB) sets the peak.
   The lean path covers
   LogNormalize, `vst` variable features, linear `ScaleData()` and standard `RunPCA()`; other workflows
   (SCTransform, other normalisations, v3 assays) still go through Seurat, as

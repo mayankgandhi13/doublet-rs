@@ -42,13 +42,13 @@ and scripts are in the
 
 ## Memory
 
-The development version runs 450,000 cells at brain-like depth (2,300 genes
-per cell), from counts to doublet calls, in 56 minutes on 4 threads under a
+The development version runs 500,000 cells at brain-like depth (2,300 genes
+per cell), from counts to doublet calls, in 84 minutes on 4 threads under a
 14 GiB memory cap: `lean_preprocess(counts, keep.scale.data = FALSE)` gives
 the same Seurat object as Seurat's standard preprocessing with far less
 memory, and `doubletFinder()` never builds the merged matrix or a distance
 matrix. Large matrices, the counts included, go in temporary files (about
-30 GB of free disk at 450,000 cells), with identical results; see "Large
+33 GB of free disk at 500,000 cells), with identical results; see "Large
 data" in `?doubletFinder` and `?lean_preprocess`, and the
 [benchmark](https://github.com/mayankgandhi13/doublet-rs/tree/main/benchmark).
 
