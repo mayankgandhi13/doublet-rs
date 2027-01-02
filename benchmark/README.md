@@ -182,7 +182,7 @@ second. Same data and settings as above, all under a 14 GiB cap, no swap:
 | 350,000, and counting fixed | 803M | 15.6 GiB (6.0 in a file) | 14.0 GiB | 4.3 GiB | 12.1 GiB | 38.3 min |
 | 400,000, and counting fixed | 918M | 17.7 GiB (6.8 in a file) | 14.0 GiB | 3.0 GiB | 13.8 GiB | 42.8 min |
 | 450,000, and counting fixed | 1,033M | – | 14.0 GiB | – | 13.9 GiB | killed in preprocessing's `RunPCA()` after 8.6 min |
-| 450,000, counts in a file | 1,033M | 20.4 GiB (19.5 in files) | 13.9 GiB | 13.1 GiB | 11.9 GiB on loading; then 1.8 (preprocessing), 3.9 (detection) | 55.9 min |
+| 450,000, counts in a file | 1,033M | 20.1 GiB (19.2 in files) | 13.9 GiB | 13.1 GiB | 11.9 GiB on loading; then 1.8 (preprocessing), 3.9 (detection) | 55.9 min |
 
 All ran to completion; at 200k and 250k the peak resident memory is the
 cap itself, because the file fills the page cache. Under a 15 GiB cap,
@@ -236,7 +236,7 @@ doubletrs.counts_disk_bytes)`), and only for data of 64 MiB or more, which
 the C allocator always maps on its own; R's headers are never touched. The
 file's space is freed when R frees the vectors.
 
-At 450k that moves 11.5 GiB in about 5 seconds, after which preprocessing
+At 450k that moves 11.5 GiB in a few seconds, after which preprocessing
 needs at most 1.8 GiB of its own memory and detection at most 3.9 GiB (at
 the end of the PCA); the rest is file pages that the kernel can drop. It
 costs time: the counts are read back from the file by each pass over them,
