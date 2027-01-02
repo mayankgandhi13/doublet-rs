@@ -49,7 +49,8 @@ the same Seurat object as Seurat's standard preprocessing with far less
 memory, and `doubletFinder()` never builds the merged matrix or a distance
 matrix. Large intermediate matrices go in temporary files (about 21 GB of
 free disk at 350,000 cells), with identical results; see "Large data" in
-`?doubletFinder` and `?lean_preprocess`, and the
+`?doubletFinder` and `?lean_preprocess`. 400,000 cells also ran, with
+0.2 GiB to spare; see the
 [benchmark](https://github.com/mayankgandhi13/doublet-rs/tree/main/benchmark).
 
 ## Installation

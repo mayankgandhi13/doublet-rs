@@ -89,7 +89,9 @@ preprocessing), and 150k brain-depth cells fit (14.6 GiB = 15.6 GB peak,
 under a 15 GiB cap). With doubletrs' `lean_preprocess(keep.scale.data =
 FALSE)` in place of Seurat's five calls, **350k brain-depth cells fit in
 16 GB**: they run under a 14 GiB cap with no swap, using at most 12.1 GiB of
-memory of their own, in 38 minutes on 4 threads. Two large matrices go in
+memory of their own, in 38 minutes on 4 threads. 400k also ran to
+completion (43 minutes), but its own memory reached 13.8 GiB, so that is
+the edge under this cap. Two large matrices go in
 temporary files, with identical results: above 2 GiB, the scaled matrix
 that `RunPCA()` reads (7 GiB at 350k), and above 4 GiB, the normalised
 `data` layer (6 GiB at 350k). See "Where it stops" below. That is the headline to test
@@ -178,6 +180,7 @@ second. Same data and settings as above, all under a 14 GiB cap, no swap:
 | 250,000, `data` in a file | 574M | 11.4 GiB (4.3 in a file) | 13.9 GiB | 6.9 GiB | 9.7 GiB | 22.7 min |
 | 300,000, `data` in a file | 688M | 13.5 GiB (5.1 in a file) | 13.9 GiB | 5.5 GiB | 11.6 GiB | 32.3 min |
 | 350,000, and counting fixed | 803M | 15.6 GiB (6.0 in a file) | 14.0 GiB | 4.3 GiB | 12.1 GiB | 38.3 min |
+| 400,000, and counting fixed | 918M | 17.7 GiB (6.8 in a file) | 14.0 GiB | 3.0 GiB | 13.8 GiB | 42.8 min |
 
 All ran to completion; at 200k and 250k the peak resident memory is the
 cap itself, because the file fills the page cache. Under a 15 GiB cap,
@@ -212,7 +215,9 @@ step's peak fell from 4.2 to 2.95 GiB, the counts themselves. The 350k row
 has this fix. Its own memory peaks at 11.5 GiB at the end of preprocessing
 and 12.1 GiB in detection: R with the counts (9.0 GiB) plus, at the end of
 each PCA, a third of the scaled matrix (Seurat's Gram-matrix PCA, see
-above).
+above). At 400k those are 13.1 and 13.8 GiB (counts 10.3 GiB): the run
+completed with 0.2 GiB to spare, and 450k would not fit as it stands. The
+next limit is the counts themselves, which R holds in memory.
 
 **Normalisation shortcut.** Detection normalises the merged cells' variable
 features in groups (one group's sparse values sit next to the scaled
@@ -230,8 +235,8 @@ keep the all-genes path.
 memory, which adds 5.2 GiB at 350k cells.
 
 A 16 GB laptop has less than 16 GiB free, so quote 350k as the size that
-fits in 14 GiB; this host could not apply a 16 GiB cap. It also needs about
-21 GB of free disk for the temporary files.
+fits in 14 GiB, and 400k as the edge; this host could not apply a 16 GiB
+cap. They need about 21 GB and 24 GB of free disk for the temporary files.
 
 ## Datasets
 
