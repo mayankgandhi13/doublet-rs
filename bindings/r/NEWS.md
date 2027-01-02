@@ -80,9 +80,11 @@
   (13.0 GiB of memory of their own at most; 18 minutes on 4 threads). With
   the normalised data in a file as well, 300,000 cells run under a 14 GiB
   cap (11.6 GiB of their own at most; 32 minutes on 4 threads), and with
-  genes counted in Rust, 350,000 cells (12.1 GiB; 38 minutes), so 350,000
-  brain-depth cells fit in 16 GB. The counts (9.0 GiB at 350,000 cells) and
-  `RunPCA()`'s working memory then set the peak.
+  genes counted in Rust, 350,000 cells (12.1 GiB; 38 minutes). With the
+  counts moved to a file as well, 450,000 cells run under a 14 GiB cap in
+  56 minutes, so 450,000 brain-depth cells fit in 16 GB: their own memory
+  is at most 3.9 GiB once the counts are moved, and loading the counts
+  (11.9 GiB) sets the peak.
   The lean path covers
   LogNormalize, `vst` variable features, linear `ScaleData()` and standard `RunPCA()`; other workflows
   (SCTransform, other normalisations, v3 assays) still go through Seurat, as
