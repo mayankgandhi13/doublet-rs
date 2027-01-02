@@ -55,6 +55,12 @@
   identical; `saveRDS()` writes the values as an ordinary vector. Options
   `doubletrs.data_on_disk` and `doubletrs.data_disk_bytes`; see "Large
   data" in `?lean_preprocess`.
+* `lean_preprocess()` moves large counts (over 8 GiB of values and row
+  indices) to a temporary file where they are, on Linux: the vectors keep
+  their address and values, nothing is copied, and the operating system can
+  drop their pages under memory pressure and read them back when used.
+  Options `doubletrs.counts_on_disk` and `doubletrs.counts_disk_bytes`; see
+  "Large data" in `?lean_preprocess`.
 * `lean_preprocess()` counts each cell's genes (`nFeature_RNA`) in Rust
   instead of as `colSums(counts > 0)` on blocks of cells, whose garbage set
   the preprocessing peak (3.3 GiB above the counts at 300,000 brain-depth

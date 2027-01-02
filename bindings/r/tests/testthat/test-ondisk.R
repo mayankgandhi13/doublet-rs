@@ -63,3 +63,33 @@ test_that("a saved file-backed vector reads back as an ordinary vector", {
   expect_identical(back$x, values)
   expect_identical(as.vector(back$m), 1:6 / 4)
 })
+
+test_that("a vector moved to a file where it is keeps its values", {
+  skip_on_cran()
+  skip_if_not(Sys.info()[["sysname"]] == "Linux", "only Linux moves vectors to a file")
+  dir <- tempfile("ondisk-")
+  dir.create(dir)
+  old <- options(doubletrs.tmpdir = dir)
+  on.exit({
+    options(old)
+    unlink(dir, recursive = TRUE)
+  })
+  set.seed(5)
+  x <- rnorm(2^23 + 2^20)
+  x_copy <- x + 0
+  i <- sample.int(1000L, 2^24 + 2^21, replace = TRUE)
+  i_copy <- i + 0L
+  expect_gt(doubletrs:::page_out(x), 2^26 - 1)
+  expect_gt(doubletrs:::page_out(i), 2^26 - 1)
+  expect_length(list.files(dir), 0)
+  expect_identical(x, x_copy)
+  expect_identical(i, i_copy)
+  at <- c(1, 2^22, length(x))
+  x[at] <- -1
+  x_copy[at] <- -1
+  expect_identical(x, x_copy)
+  expect_identical(sum(i), sum(i_copy))
+  expect_identical(doubletrs:::page_out(seq(0, 1, length.out = 1000)), 0)
+  expect_identical(doubletrs:::page_out(doubletrs:::disk_vector(list(1:2), function(b) b + 0)), 0)
+  expect_error(doubletrs:::page_out(letters))
+})

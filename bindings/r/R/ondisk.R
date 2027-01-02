@@ -69,3 +69,27 @@ disk_vector <- function(blocks, f) {
   }
   rs_disk_vector(writer)
 }
+
+# Whether the counts' values are moved to a file (see page_out()):
+# options(doubletrs.counts_on_disk = TRUE / FALSE) decides; by default, when
+# their values and row indices take more than
+# getOption("doubletrs.counts_disk_bytes") (8 GiB, about 310,000 cells at
+# 2,300 genes per cell).
+counts_on_disk <- function(nnz) {
+  opt <- getOption("doubletrs.counts_on_disk", NA)
+  if (!is.na(opt)) return(isTRUE(opt))
+  12 * nnz > getOption("doubletrs.counts_disk_bytes", 2^33)
+}
+
+# Moves the values of the double or integer vector `x` to a temporary file
+# where they are (Linux only): R keeps the same vector, with the same values
+# at the same address, but the operating system holds its pages as pages of
+# the file, which it can drop whenever memory is short and read back when
+# they are used, rather than as the process's own memory. This is how a
+# count matrix too large to sit in memory next to the rest of the work is
+# still read in place: the caller's copy is the one moved, so nothing is
+# copied. The file is removed from the directory at once; its space is
+# freed when R frees the vector. Returns the number of bytes moved.
+page_out <- function(x) {
+  rs_page_out(x, paste0(disk_path("doubletrs-paged-"), ".bin"))
+}

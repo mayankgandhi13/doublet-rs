@@ -37,7 +37,7 @@ test_that("lean_preprocess() gives Seurat's standard preprocessing exactly", {
     std <- suppressWarnings(standard(counts, nfeatures, 10))
     # The normalised values in memory, and in a file.
     for (disk in c(FALSE, TRUE)) {
-      opts <- options(doubletrs.data_on_disk = disk)
+      opts <- options(doubletrs.data_on_disk = disk, doubletrs.counts_on_disk = disk)
       lean <- suppressWarnings(lean_preprocess(counts, nfeatures = nfeatures, npcs = 10, threads = 2L))
       options(opts)
       expect_same_object(lean, std)
@@ -87,7 +87,7 @@ test_that("doubletFinder() gives the same result on a lean_preprocess() object",
   }
   # Also with the normalised values and the scaled matrices in files.
   for (disk in c(FALSE, TRUE)) {
-    old <- options(doubletrs.data_on_disk = disk, doubletrs.scaled_on_disk = disk)
+    old <- options(doubletrs.data_on_disk = disk, doubletrs.scaled_on_disk = disk, doubletrs.counts_on_disk = disk)
     lean <- suppressWarnings(lean_preprocess(counts, nfeatures = 100, npcs = 10, keep.scale.data = FALSE))
     expect_identical(run(lean), run(std))
     options(old)

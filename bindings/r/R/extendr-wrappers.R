@@ -80,4 +80,11 @@ rs_disk_write_rows <- function(writer, block, keep) .Call(wrap__rs_disk_write_ro
 #' @noRd
 rs_disk_matrix <- function(writer, path, dimnames, feature_var) .Call(wrap__rs_disk_matrix, writer, path, dimnames, feature_var)
 
+#' Moves the values of the double or integer vector `x` into the file `path`
+#' where they are, so the operating system can drop and re-read them; returns
+#' the number of bytes moved (0 if none: small or ALTREP vectors, other
+#' systems than Linux).
+#' @noRd
+rs_page_out <- function(x, path) .Call(wrap__rs_page_out, x, path)
+
 # nolint end

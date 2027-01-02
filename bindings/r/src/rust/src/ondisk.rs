@@ -458,6 +458,92 @@ fn rs_disk_matrix(
     Ok(x)
 }
 
+/// Moves the values of the R vector `x` (double or integer) into the file
+/// `path` where they are: the whole memory pages inside its data are written
+/// to the file, which is then mapped over those same pages (private,
+/// writable) and removed from the directory. R sees the same vector at the
+/// same address with the same values, and may still write into it (writes
+/// change only the process's own copy of a page); but the operating system
+/// can now drop the pages whenever memory is short and read them back from
+/// the file, instead of holding them as the process's own memory. The file's
+/// space is freed when R frees the vector. Only the pages wholly inside the
+/// data are moved, never R's header or the allocator's, and only for data of
+/// 64 MiB or more, which the C allocator always maps on its own and returns
+/// with munmap(). Returns the number of bytes moved: 0 when nothing was done
+/// (ALTREP vectors, small vectors, or other systems than Linux).
+#[extendr]
+fn rs_page_out(x: Robj, path: &str) -> Result<f64> {
+    let width = match x.rtype() {
+        Rtype::Doubles => 8,
+        Rtype::Integers => 4,
+        _ => {
+            return Err(Error::Other(
+                "`x` must be a double or integer vector".into(),
+            ))
+        }
+    };
+    page_out(&x, width, Path::new(path))
+}
+
+#[cfg(target_os = "linux")]
+fn page_out(x: &Robj, width: usize, path: &Path) -> Result<f64> {
+    use std::os::unix::io::AsRawFd;
+
+    let sexp = unsafe { x.get() };
+    if unsafe { extendr_ffi::ALTREP(sexp) } != 0 {
+        return Ok(0.0);
+    }
+    let len = unsafe { extendr_ffi::Rf_xlength(sexp) } as usize * width;
+    let start = unsafe { extendr_ffi::DATAPTR_RO(sexp) } as usize;
+    let page = match unsafe { libc::sysconf(libc::_SC_PAGESIZE) } {
+        p if p > 0 => p as usize,
+        _ => return Ok(0.0),
+    };
+    let first = (start + page - 1) / page * page;
+    let end = (start + len) / page * page;
+    if end <= first || end - first < 1 << 26 {
+        return Ok(0.0);
+    }
+    let n = end - first;
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| io_fail("cannot create", path, e))?;
+    // The values, as they are now: nothing else runs while this does.
+    let bytes = unsafe { std::slice::from_raw_parts(first as *const u8, n) };
+    let written = bytes.chunks(1 << 26).try_for_each(|chunk| {
+        file.write_all(chunk)?;
+        settle(&file)
+    });
+    if let Err(e) = written {
+        drop(file);
+        let _ = std::fs::remove_file(path);
+        return Err(io_fail("cannot write", path, e));
+    }
+    let mapped = unsafe {
+        libc::mmap(
+            first as *mut libc::c_void,
+            n,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_FIXED,
+            file.as_raw_fd(),
+            0,
+        )
+    };
+    let _ = std::fs::remove_file(path);
+    if mapped == libc::MAP_FAILED || mapped as usize != first {
+        return Err(io_fail("cannot map", path, io::Error::last_os_error()));
+    }
+    Ok(n as f64)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn page_out(_x: &Robj, _width: usize, _path: &Path) -> Result<f64> {
+    Ok(0.0)
+}
+
 extendr_module! {
     mod ondisk;
     fn rs_disk_vector_writer;
@@ -466,4 +552,5 @@ extendr_module! {
     fn rs_disk_writer;
     fn rs_disk_write_rows;
     fn rs_disk_matrix;
+    fn rs_page_out;
 }

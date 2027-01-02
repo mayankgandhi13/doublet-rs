@@ -35,6 +35,16 @@
 #'   (default `2^32`, 4 GiB);
 #' * `doubletrs.tmpdir`: the directory for the file (default [tempdir()]).
 #'
+#' On Linux, counts whose values and row indices take more than 8 GiB (about
+#' 310,000 cells at that depth) are moved to a temporary file where they
+#' are: the vectors stay the same R objects at the same place in memory,
+#' with the same values, so nothing is copied, but the operating system can
+#' drop their pages whenever memory is short and read them back when they
+#' are used. This applies to the `counts` you pass in too (they are the same
+#' vectors). The file's space (12 bytes per non-zero count) is freed when R
+#' frees the counts. Options `doubletrs.counts_on_disk` (`TRUE` or `FALSE`)
+#' and `doubletrs.counts_disk_bytes` (default `2^33`).
+#'
 #'
 #' @param counts A genes x cells count matrix (a `dgCMatrix` is used as is).
 #' @param project Project name, as in `CreateSeuratObject()`.
@@ -66,6 +76,13 @@ lean_preprocess <- function(counts, project = "SeuratProject", nfeatures = 2000,
   # Seurat's names.
   NormalizeData <- Seurat::NormalizeData
   if (lean_preprocess_supported()) {
+    # Large counts are moved to a file in place (the caller's copy too, with
+    # the same values), so the operating system can drop their pages while
+    # the steps below need memory; see page_out().
+    if (counts_on_disk(length(counts@x))) {
+      page_out(counts@x)
+      page_out(counts@i)
+    }
     # ScaleData() hands its scaled matrix to RunPCA() here rather than
     # through the object; see lean_scale_data().
     state <- new.env(parent = emptyenv())

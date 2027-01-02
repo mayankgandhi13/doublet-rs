@@ -76,6 +76,16 @@ file;
 (default \code{2^32}, 4 GiB);
 \item \code{doubletrs.tmpdir}: the directory for the file (default \code{\link[=tempdir]{tempdir()}}).
 }
+
+On Linux, counts whose values and row indices take more than 8 GiB (about
+310,000 cells at that depth) are moved to a temporary file where they
+are: the vectors stay the same R objects at the same place in memory,
+with the same values, so nothing is copied, but the operating system can
+drop their pages whenever memory is short and read them back when they
+are used. This applies to the \code{counts} you pass in too (they are the same
+vectors). The file's space (12 bytes per non-zero count) is freed when R
+frees the counts. Options \code{doubletrs.counts_on_disk} (\code{TRUE} or \code{FALSE})
+and \code{doubletrs.counts_disk_bytes} (default \code{2^33}).
 }
 
 \examples{
