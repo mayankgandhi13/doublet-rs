@@ -45,6 +45,26 @@ fn settle(file: &File) -> io::Result<()> {
     Ok(())
 }
 
+/// Gives back the disk space of `len` bytes of `file` from `offset` (Linux;
+/// advisory: where the file system cannot, the space stays in use until the
+/// file is removed). The bytes read as zeros afterwards.
+fn release(file: &File, offset: u64, len: u64) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::io::AsRawFd;
+        unsafe {
+            libc::fallocate(
+                file.as_raw_fd(),
+                libc::FALLOC_FL_PUNCH_HOLE | libc::FALLOC_FL_KEEP_SIZE,
+                offset as libc::off_t,
+                len as libc::off_t,
+            );
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (file, offset, len);
+}
+
 #[cfg(unix)]
 fn read_exact_at(file: &File, buf: &mut [u8], offset: u64) -> io::Result<()> {
     use std::os::unix::fs::FileExt;
@@ -151,8 +171,11 @@ impl RowWriter {
             .map_err(|e| io_fail("cannot write", &self.path, e.into_error()))?;
         settle(&rows_file).map_err(|e| io_fail("cannot write", &self.path, e))?;
         drop(rows_file);
-        let rows_file =
-            File::open(&self.path).map_err(|e| io_fail("cannot read", &self.path, e))?;
+        let rows_file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)
+            .map_err(|e| io_fail("cannot read", &self.path, e))?;
 
         let (nrow, ncol) = (self.nrow, self.ncol);
         let out = File::create(path).map_err(|e| io_fail("cannot create", path, e))?;
@@ -184,6 +207,12 @@ impl RowWriter {
             out.flush().map_err(|e| io_fail("cannot write", path, e))?;
             settle(out.get_ref()).map_err(|e| io_fail("cannot write", path, e))?;
             start += w;
+            // The columns written are no longer needed in the row file: give
+            // their disk space back, so the two files together take about
+            // the matrix's size rather than twice it.
+            for r in 0..nrow {
+                release(&rows_file, (r * ncol * 8) as u64, (start * 8) as u64);
+            }
         }
         drop(rows_file);
         let _ = std::fs::remove_file(&self.path);

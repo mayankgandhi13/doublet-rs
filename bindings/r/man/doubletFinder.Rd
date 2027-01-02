@@ -73,8 +73,8 @@ file;
 \item \code{doubletrs.disk_bytes}: the matrix size above which a file is used
 (default \code{2^31}, 2 GiB);
 \item \code{doubletrs.tmpdir}: the directory for the file (default \code{\link[=tempdir]{tempdir()}}).
-It needs twice the matrix size free while the file is written. The
-file is removed once the PCA is done.
+It needs the matrix size free while the file is written (on Linux;
+twice that elsewhere). The file is removed once the PCA is done.
 }
 }
 

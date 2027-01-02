@@ -93,3 +93,13 @@ test_that("a vector moved to a file where it is keeps its values", {
   expect_identical(doubletrs:::page_out(doubletrs:::disk_vector(list(1:2), function(b) b + 0)), 0)
   expect_error(doubletrs:::page_out(letters))
 })
+
+test_that("a matrix of several blocks of columns reads back exactly", {
+  skip_on_cran()
+  # Columns are moved to the file in blocks of 2^23 / rows (here 2,046):
+  # three blocks, each freeing the row file's space behind it.
+  set.seed(6)
+  m <- matrix(rnorm(4100 * 4500), 4100, 4500)
+  x <- disk_from_blocks(m, c(1000, 3100), rep(TRUE, 4100))
+  expect_identical(as.vector(x), as.vector(m))
+})
