@@ -171,7 +171,7 @@ as Seurat's five standard calls with far less memory:
 | 350,000 | 803M | 12.1 GiB | 38.3 min |
 | 400,000 | 918M | 13.8 GiB | 42.8 min |
 
-Every run completed; 400,000 is the edge, with 0.2 GiB of own memory to spare. Above a size threshold, two large matrices (the scaled
+Every run completed; 400,000 is the edge, with 0.2 GiB of own memory to spare, and 450,000 ran out of memory in the preprocessing PCA. Above a size threshold, two large matrices (the scaled
 matrix `RunPCA()` reads and the normalised `data` layer) are kept in
 temporary files mapped into memory, with identical results; the operating
 system keeps only the pages in use and can drop them under pressure. The

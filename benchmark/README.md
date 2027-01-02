@@ -181,6 +181,7 @@ second. Same data and settings as above, all under a 14 GiB cap, no swap:
 | 300,000, `data` in a file | 688M | 13.5 GiB (5.1 in a file) | 13.9 GiB | 5.5 GiB | 11.6 GiB | 32.3 min |
 | 350,000, and counting fixed | 803M | 15.6 GiB (6.0 in a file) | 14.0 GiB | 4.3 GiB | 12.1 GiB | 38.3 min |
 | 400,000, and counting fixed | 918M | 17.7 GiB (6.8 in a file) | 14.0 GiB | 3.0 GiB | 13.8 GiB | 42.8 min |
+| 450,000, and counting fixed | 1,033M | – | 14.0 GiB | – | 13.9 GiB | killed in preprocessing's `RunPCA()` after 8.6 min |
 
 All ran to completion; at 200k and 250k the peak resident memory is the
 cap itself, because the file fills the page cache. Under a 15 GiB cap,
@@ -216,8 +217,10 @@ has this fix. Its own memory peaks at 11.5 GiB at the end of preprocessing
 and 12.1 GiB in detection: R with the counts (9.0 GiB) plus, at the end of
 each PCA, a third of the scaled matrix (Seurat's Gram-matrix PCA, see
 above). At 400k those are 13.1 and 13.8 GiB (counts 10.3 GiB): the run
-completed with 0.2 GiB to spare, and 450k would not fit as it stands. The
-next limit is the counts themselves, which R holds in memory.
+completed with 0.2 GiB to spare. 450k was killed at the end of
+preprocessing's PCA: the counts (11.6 GiB) and R had 12.3 GiB, and the
+PCA's working memory took the process's own memory to 13.9 GiB. The next
+limit is the counts themselves, which R holds in memory.
 
 **Normalisation shortcut.** Detection normalises the merged cells' variable
 features in groups (one group's sparse values sit next to the scaled
